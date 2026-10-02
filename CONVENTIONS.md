@@ -19,11 +19,20 @@ A mixed-reality music performance: singer + audiovisual "ghost" made from their 
 ## Signal Flow
 ```
 ss.listener (analyze vocal) → ss_segment / ss_descriptors / ss_tree (shared)
-ss.autonomy (amplitude → 4-act state machine) → ss_autonomy (float 0-1)
+ss.autonomy (amplitude → 4-act state machine) → ss_autonomy (float) + ss_act (int)
 ss.memory (segment aging/eviction) → layer classification
 ss.recall (MIDI chord → chroma → kdtree → poly~ 8 voices) → stereo output
-All devices → OSC 127.0.0.1:9000 → TouchDesigner
+  recall receives: ss_segment, ss_autonomy, ss_act — filters by availability
+All devices → OSC 127.0.0.1:9000 → TouchDesigner / osc_logger.py
 ```
+
+## Segment Availability (shared logic in recall + memory)
+| Layer | Condition | Available when |
+|-------|-----------|---------------|
+| Origin | timestamp <= 30s | act >= 2 |
+| Immediate | age < 5s | act <= 2 |
+| Recent | age 5-60s | always |
+| Old | age > 60s | autonomy > 0.4 |
 
 ## OSC Protocol (port 9000)
 ### Live events
