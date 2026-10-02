@@ -1,0 +1,33 @@
+# macOS
+.DS_Store
+._*
+
+# Ableton
+*.als
+*.alc
+Backup/
+
+# Max
+*.maxpresets
+
+# TouchDesigner
+*.toe.lck
+*.toe.dir/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Audio test data (large files)
+data/*.wav
+data/*.aif
+data/*.mp3
+
+# Logs are generated per session
+logs/*.csv
+
+# IDE
+.vscode/
+.idea/
+
