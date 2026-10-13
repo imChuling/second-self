@@ -37,6 +37,7 @@ All devices → OSC 127.0.0.1:9000 → TouchDesigner / osc_logger.py
 ## OSC Protocol (port 9000)
 ### Live events
 - `/ss/recall <seg_id> <timestamp_ms> <autonomy> <pan>` — segment recalled
+- `/ss/recall/tension <float>` — TIV distance between query and recalled segment (-1 if unavailable)
 - `/ss/autonomy <float>` — autonomy level (0-1, every 100ms)
 - `/ss/act <int> <name>` — act change (1-4)
 - `/ss/onset <seg_id> <count> <timestamp_ms>` — new segment detected
@@ -46,7 +47,7 @@ All devices → OSC 127.0.0.1:9000 → TouchDesigner / osc_logger.py
 - `/ss/memory/available <int>` — available for recall
 
 ### Event log (for recording/ablation)
-- `/ss/log/recall <seg_id> <strategy> <voice> <autonomy> <pan> <dur_ms>`
+- `/ss/log/recall <seg_id> <strategy> <voice> <autonomy> <pan> <dur_ms> <tension>`
 - `/ss/log/act <prev_act> <new_act> <name> <autonomy>`
 - `/ss/log/autonomy <autonomy> <act> <vocal_density> <silence_ms> <dynamics>`
 - `/ss/log/onset <seg_id> <start_samp> <length_samp> <timestamp_ms> <count>`

@@ -13,6 +13,7 @@
             autonomy <0.-1.>          (from ss.autonomy, also drives elapsed clock)
             act <1-4>                 (from ss.autonomy, for availability filtering)
             segment <id> <start> <len> <ts>  (from ss.listener)
+            seg_chroma <id> <c0..c11>         (from ss.listener, raw chroma)
             recall_result <id>        (from fluid.kdtree~ query result)
             set_samplerate <sr>
 
@@ -42,26 +43,137 @@ var autonomy_level = 0.0;
 var current_act = 1;
 var elapsed_ms  = 0;
 
+// must match ss_memory_logic.js — if changed there, change here
 var ORIGIN_DURATION_MS   = 30000;
 var IMMEDIATE_WINDOW_MS  = 5000;
 var RECENT_MAX_AGE_MS    = 60000;
 
+// ── anti-repetition (inspired by Concatenator's r-cutoff) ─────
+var RECENT_RECALL_SIZE = 4;
+var recent_recalls = [];       // ring buffer of last N recalled segment IDs
+var last_recalled_id = null;   // for continuity bias
+
+// ── TIV transformation (Bernardes et al. 2016) ────────────────
+var TIV_WEIGHTS = [3, 8, 11.5, 15, 14.5, 7.5];
+var TWO_PI_OVER_12 = 2 * Math.PI / 12;
+
+function chroma_to_tiv(chroma) {
+    var total = 0;
+    var i, k, n;
+    for (i = 0; i < 12; i++) total += chroma[i];
+    if (total <= 0) {
+        var zeros = [];
+        for (i = 0; i < 12; i++) zeros.push(0);
+        return zeros;
+    }
+    var norm = [];
+    for (i = 0; i < 12; i++) norm.push(chroma[i] / total);
+    var tiv = [];
+    for (k = 1; k <= 6; k++) {
+        var re = 0;
+        var im = 0;
+        for (n = 0; n < 12; n++) {
+            var angle = TWO_PI_OVER_12 * k * n;
+            re += norm[n] * Math.cos(angle);
+            im -= norm[n] * Math.sin(angle);
+        }
+        var w = TIV_WEIGHTS[k - 1];
+        tiv.push(re * w);
+        tiv.push(im * w);
+    }
+    return tiv;
+}
+
+// ── segment chroma storage (for conflict scoring) ─────────────
+var seg_chromas = {};           // { id: [12 chroma values] }
+var last_query_chroma = null;   // raw chroma of last query
+var last_query_tiv = null;      // TIV of last query
+
+function seg_chroma() {
+    var args = arrayfromargs(arguments);
+    if (args.length < 13) return;
+    var id = args[0];
+    var chroma = [];
+    for (var i = 1; i <= 12; i++) chroma.push(args[i]);
+    seg_chromas[id] = chroma;
+}
+
+// ── conflict penalty (Plomp & Levelt 1965) ────────────────────
+
+function compute_conflict(query_chroma, candidate_chroma) {
+    var conflict = 0;
+    for (var i = 0; i < 12; i++) {
+        if (query_chroma[i] > 0.01) {
+            var above = (i + 1) % 12;
+            var below = (i + 11) % 12;
+            conflict += query_chroma[i] * candidate_chroma[above];
+            conflict += query_chroma[i] * candidate_chroma[below];
+        }
+    }
+    return conflict;
+}
+
+// ── harmonic tension tracking ─────────────────────────────────
+
+function compute_tension(seg_id) {
+    if (!last_query_tiv || !seg_chromas[seg_id]) return -1;
+    var seg_tiv = chroma_to_tiv(seg_chromas[seg_id]);
+    var dist = 0;
+    for (var i = 0; i < 12; i++) {
+        var d = last_query_tiv[i] - seg_tiv[i];
+        dist += d * d;
+    }
+    return Math.sqrt(dist);
+}
+
+// ── proactive recall state ────────────────────────────────────
+var last_chord_ms = 0;
+var last_proactive_ms = 0;
+var PROACTIVE_SILENCE_MS = 3000;
+var PROACTIVE_INTERVAL_MS = 2000;
+
+function attempt_proactive() {
+    if (elapsed_ms - last_proactive_ms < PROACTIVE_INTERVAL_MS) return;
+    if (seg_count < 2) return;
+    last_proactive_ms = elapsed_ms;
+
+    if (last_query_tiv !== null) {
+        if (!query_buf) query_buf = new Buffer("_query_chroma");
+        for (var i = 0; i < 12; i++) {
+            query_buf.poke(1, i, last_query_tiv[i]);
+        }
+        outlet(0, "knearest", "_query_chroma", 5);
+    } else {
+        do_random_recall();
+    }
+}
+
+// ── act-to-strategy mapping ───────────────────────────────────
+var ACT_STRATEGIES = { 1: "r", 2: "a", 3: "h", 4: "h" };
+var STRATEGY_NAMES = { r: "Random", a: "Age+Energy", h: "Harmony" };
+
 // ── segment registry (mirrors ss.listener) ─────────────────────
+
+var query_buf = null;          // cached Buffer reference for _query_chroma
 
 var segments = {};             // { id: { start, length, timestamp_ms } }
 var seg_ids  = [];             // ordered list of segment IDs
 var seg_count = 0;
+var first_seg_ts = -1;         // timestamp of first segment (for clock sync)
 
 // ── playback voice management (poly~ 8 voices) ────────────────
 
 var MAX_VOICES   = 8;
 var voice_active = [];
+var voice_tasks  = [];
 var voice_counter = 0;
 
 function init_voices() {
     voice_active = [];
+    voice_tasks  = [];
     for (var i = 0; i < MAX_VOICES; i++) {
         voice_active.push(false);
+        voice_tasks.push(null);
     }
     voice_counter = 0;
 }
@@ -80,7 +192,10 @@ function allocate_voice() {
 }
 
 function make_releaser(idx) {
-    return function() { voice_active[idx] = false; };
+    return function() {
+        voice_active[idx] = false;
+        voice_tasks[idx] = null;
+    };
 }
 
 // ── chroma utilities ───────────────────────────────────────────
@@ -91,7 +206,7 @@ function midi_to_chroma(notes) {
     var chroma = [0,0,0,0,0,0,0,0,0,0,0,0];
     for (var pitch in notes) {
         if (notes.hasOwnProperty(pitch) && notes[pitch]) {
-            var pc = parseInt(pitch) % 12;
+            var pc = parseInt(pitch, 10) % 12;
             chroma[pc] = 1.0;
         }
     }
@@ -131,7 +246,8 @@ function on_chord_ready() {
     var count = 0;
     for (var k in NOTE_HOLD) { if (NOTE_HOLD.hasOwnProperty(k)) count++; }
     if (count === 0) return;
-    if (seg_count < 2) return;   // need at least 2 segments to query
+    if (seg_count < 2) return;
+    last_chord_ms = elapsed_ms;
 
     if (STRATEGY === "r") {
         do_random_recall();
@@ -146,21 +262,46 @@ function on_chord_ready() {
 
 function do_harmony_recall() {
     var chroma = midi_to_chroma(NOTE_HOLD);
+    last_query_chroma = chroma;
 
-    // Write query chroma to _query_chroma buffer
-    var qbuf = new Buffer("_query_chroma");
+    var tiv = chroma_to_tiv(chroma);
+    last_query_tiv = tiv;
+
+    if (!query_buf) query_buf = new Buffer("_query_chroma");
     for (var i = 0; i < 12; i++) {
-        qbuf.poke(1, i, chroma[i]);
+        query_buf.poke(1, i, tiv[i]);
     }
 
-    // FluCoMa fluid.kdtree~ query: knearest <buffer> <k>
     outlet(0, "knearest", "_query_chroma", 5);
+}
+
+// ── anti-repetition filter ─────────────────────────────────────
+
+function filter_recent(pool) {
+    if (recent_recalls.length === 0) return pool;
+    var filtered = [];
+    for (var i = 0; i < pool.length; i++) {
+        var dominated = false;
+        for (var j = 0; j < recent_recalls.length; j++) {
+            if (pool[i] === recent_recalls[j]) { dominated = true; break; }
+        }
+        if (!dominated) filtered.push(pool[i]);
+    }
+    return filtered.length > 0 ? filtered : pool;
+}
+
+function record_recall(seg_id) {
+    recent_recalls.push(seg_id);
+    if (recent_recalls.length > RECENT_RECALL_SIZE) {
+        recent_recalls.shift();
+    }
+    last_recalled_id = seg_id;
 }
 
 // ── R strategy: random ─────────────────────────────────────────
 
 function do_random_recall() {
-    var pool = get_available_ids();
+    var pool = filter_recent(get_available_ids());
     if (pool.length === 0) return;
     var idx = Math.floor(Math.random() * pool.length);
     trigger_playback(pool[idx]);
@@ -169,7 +310,7 @@ function do_random_recall() {
 // ── A strategy: prefer recent + energy-matched ─────────────────
 
 function do_age_recall() {
-    var pool = get_available_ids();
+    var pool = filter_recent(get_available_ids());
     if (pool.length === 0) return;
     var pool_start = Math.floor(pool.length * 0.4);
     var idx = pool_start + Math.floor(Math.random() * (pool.length - pool_start));
@@ -182,14 +323,53 @@ function recall_result() {
     var args = arrayfromargs(arguments);
     if (args.length < 1) return;
 
-    var best_id = null;
+    // filter: available + not recently recalled, score with conflict penalty
+    var scored = [];
+    var alpha = 1.0 - autonomy_level * 0.8;
     for (var i = 0; i < args.length; i++) {
-        if (is_available(args[i])) {
-            best_id = args[i];
-            break;
+        if (!is_available(args[i])) continue;
+        var dominated = false;
+        for (var j = 0; j < recent_recalls.length; j++) {
+            if (args[i] === recent_recalls[j]) { dominated = true; break; }
+        }
+        if (dominated) continue;
+
+        var conflict = 0;
+        if (last_query_chroma && seg_chromas[args[i]]) {
+            conflict = compute_conflict(last_query_chroma, seg_chromas[args[i]]);
+        }
+        var rank_score = (args.length - i) / args.length;
+        scored.push({ id: args[i], score: rank_score - alpha * conflict });
+    }
+
+    // fallback: any available, then raw first
+    if (scored.length === 0) {
+        for (var i = 0; i < args.length; i++) {
+            if (is_available(args[i])) { scored.push({ id: args[i], score: 0 }); break; }
         }
     }
-    if (best_id === null) best_id = args[0];
+    if (scored.length === 0) scored.push({ id: args[0], score: 0 });
+
+    // sort by score descending
+    scored.sort(function(a, b) { return b.score - a.score; });
+
+    var best_id = scored[0].id;
+
+    // continuity bias: prefer temporally adjacent to last recalled
+    if (last_recalled_id !== null && scored.length > 1) {
+        var last_idx = -1;
+        for (var i = 0; i < seg_ids.length; i++) {
+            if (seg_ids[i] === last_recalled_id) { last_idx = i; break; }
+        }
+        if (last_idx >= 0) {
+            var next_id = (last_idx + 1 < seg_ids.length) ? seg_ids[last_idx + 1] : null;
+            if (next_id) {
+                for (var c = 0; c < scored.length; c++) {
+                    if (scored[c].id === next_id) { best_id = next_id; break; }
+                }
+            }
+        }
+    }
 
     outlet(3, "match", best_id, args.length);
     trigger_playback(best_id);
@@ -209,6 +389,12 @@ function trigger_playback(seg_id) {
     }
 
     var voice_idx = allocate_voice();
+
+    // cancel pending release if this voice was stolen
+    if (voice_tasks[voice_idx] !== null) {
+        voice_tasks[voice_idx].cancel();
+        voice_tasks[voice_idx] = null;
+    }
     voice_active[voice_idx] = true;
 
     var start_ms = (seg.start / sr) * 1000;
@@ -234,20 +420,29 @@ function trigger_playback(seg_id) {
     outlet(1, "jump", start_ms);
     outlet(1, "ramp", end_ms, dur_ms);
 
+    record_recall(seg_id);
+
+    var tension = compute_tension(seg_id);
     outlet(2, "/ss/recall", seg_id, seg.timestamp_ms, autonomy_level, pan);
-    outlet(2, "/ss/log/recall", seg_id, STRATEGY, voice_idx + 1, autonomy_level, pan, dur_ms);
+    outlet(2, "/ss/recall/tension", tension);
+    outlet(2, "/ss/log/recall", seg_id, STRATEGY, voice_idx + 1, autonomy_level, pan, dur_ms, tension);
 
     var t = new Task(make_releaser(voice_idx));
     t.schedule(dur_ms + 50);
+    voice_tasks[voice_idx] = t;
 }
 
 // ── segment registry ───────────────────────────────────────────
 
 function segment(id, start, length, ts_ms) {
+    if (first_seg_ts < 0) {
+        first_seg_ts = ts_ms;
+        elapsed_ms = 0;
+    }
     segments[id] = {
         start: start,
         length: length,
-        timestamp_ms: ts_ms
+        timestamp_ms: ts_ms - first_seg_ts
     };
     seg_ids.push(id);
     seg_count = seg_ids.length;
@@ -259,9 +454,8 @@ function strategy(s) {
     s = s.toString().toLowerCase();
     if (s === "r" || s === "a" || s === "h") {
         STRATEGY = s;
-        var names = { r: "Random", a: "Age+Energy", h: "Harmony" };
-        outlet(3, "strategy", names[s]);
-        post("ss.recall: strategy → " + names[s] + "\n");
+        outlet(3, "strategy", STRATEGY_NAMES[s]);
+        post("ss.recall: strategy → " + STRATEGY_NAMES[s] + "\n");
     }
 }
 
@@ -270,10 +464,23 @@ function strategy(s) {
 function autonomy(val) {
     autonomy_level = Math.max(0, Math.min(1, val));
     elapsed_ms += 100;
+
+    if (current_act >= 3 && seg_count >= 2 && last_chord_ms > 0) {
+        var silence = elapsed_ms - last_chord_ms;
+        if (silence > PROACTIVE_SILENCE_MS) {
+            attempt_proactive();
+        }
+    }
 }
 
 function act(n) {
     current_act = Math.max(1, Math.min(4, Math.round(n)));
+    var s = ACT_STRATEGIES[current_act];
+    if (s && s !== STRATEGY) {
+        STRATEGY = s;
+        outlet(3, "strategy", STRATEGY_NAMES[s]);
+        post("ss.recall: act " + current_act + " → strategy " + STRATEGY_NAMES[s] + "\n");
+    }
 }
 
 // ── segment availability (mirrors ss.memory classification) ────
@@ -283,10 +490,10 @@ function is_available(seg_id) {
     if (!seg) return false;
     var age = elapsed_ms - seg.timestamp_ms;
 
-    if (seg.timestamp_ms <= ORIGIN_DURATION_MS) {
-        return current_act >= 2;
-    } else if (age < IMMEDIATE_WINDOW_MS) {
+    if (age < IMMEDIATE_WINDOW_MS) {
         return current_act <= 2;
+    } else if (seg.timestamp_ms <= ORIGIN_DURATION_MS) {
+        return current_act >= 2;
     } else if (age < RECENT_MAX_AGE_MS) {
         return true;
     } else {
@@ -311,16 +518,24 @@ function clear() {
     seg_ids  = [];
     seg_count = 0;
     elapsed_ms = 0;
+    first_seg_ts = -1;
     current_act = 1;
     init_voices();
     NOTE_HOLD = {};
+    recent_recalls = [];
+    last_recalled_id = null;
+    seg_chromas = {};
+    last_query_chroma = null;
+    last_query_tiv = null;
+    last_chord_ms = 0;
+    last_proactive_ms = 0;
     post("ss.recall: cleared\n");
 }
 
 function loadbang() {
     sr = samplerate || 44100;
     init_voices();
-    var qbuf = new Buffer("_query_chroma");
-    qbuf.send("sizeinsamps", 12);
+    query_buf = new Buffer("_query_chroma");
+    query_buf.send("sizeinsamps", 12);
     post("ss.recall: ready (strategy=" + STRATEGY + ", voices=" + MAX_VOICES + ")\n");
 }

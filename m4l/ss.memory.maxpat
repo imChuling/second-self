@@ -195,14 +195,34 @@
 			{
 				"box": {
 					"maxclass": "comment",
-					"text": "available | layers",
+					"text": "available | layers | OSC",
 					"id": "obj-16",
 					"numinlets": 1,
 					"numoutlets": 0,
-					"patching_rect": [ 30.0, 250.0, 120.0, 20.0 ],
+					"patching_rect": [ 30.0, 250.0, 160.0, 20.0 ],
 					"textcolor": [ 0.5, 0.5, 0.5, 1.0 ],
 					"presentation": 1,
-					"presentation_rect": [ 10.0, 10.0, 120.0, 20.0 ]
+					"presentation_rect": [ 10.0, 10.0, 160.0, 20.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "send ss_memory_available",
+					"id": "obj-17",
+					"numinlets": 1,
+					"numoutlets": 0,
+					"patching_rect": [ 30.0, 275.0, 150.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "send ss_memory_layers",
+					"id": "obj-18",
+					"numinlets": 1,
+					"numoutlets": 0,
+					"patching_rect": [ 140.0, 305.0, 135.0, 22.0 ]
 				}
 			}
 		],
@@ -253,6 +273,18 @@
 				"patchline": {
 					"source": [ "obj-11", 0 ],
 					"destination": [ "obj-14", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-14", 0 ],
+					"destination": [ "obj-17", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-14", 1 ],
+					"destination": [ "obj-18", 0 ]
 				}
 			},
 			{

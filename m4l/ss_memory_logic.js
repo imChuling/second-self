@@ -17,7 +17,6 @@
             act <1-4>                                        (from ss.autonomy)
             autonomy <0.-1.>                                 (from ss.autonomy)
             tick                                             (periodic update)
-            elapsed <ms>                                     (performance elapsed time)
 
     Outlets:
         0 — available_ids: list of segment IDs currently available for recall
@@ -43,16 +42,21 @@ var all_segments  = [];    // { id, start, length, timestamp_ms, layer }
 var elapsed_ms    = 0;     // performance elapsed time
 var current_act   = 1;
 var autonomy_level = 0.0;
+var first_seg_ts  = -1;    // timestamp of first segment (for clock sync)
 
 // ── segment registration ──────────────────────────────────────
 
 function segment(id, start, length, ts_ms) {
+    if (first_seg_ts < 0) {
+        first_seg_ts = ts_ms;
+        elapsed_ms = 0;
+    }
     all_segments.push({
         id:           id,
         start:        start,
         length:       length,
-        timestamp_ms: ts_ms,
-        layer:        "immediate"   // initial classification
+        timestamp_ms: ts_ms - first_seg_ts,
+        layer:        "immediate"
     });
 }
 
@@ -73,18 +77,16 @@ function tick() {
         var seg = all_segments[i];
         var age = elapsed_ms - seg.timestamp_ms;
 
-        if (seg.timestamp_ms <= ORIGIN_DURATION_MS) {
-            seg.layer = "origin";
-            origin_count++;
-            // origin segments are always available (except in act 1 mirror)
-            if (current_act >= 2) {
-                available.push(seg.id);
-            }
-        } else if (age < IMMEDIATE_WINDOW_MS) {
+        if (age < IMMEDIATE_WINDOW_MS) {
             seg.layer = "immediate";
             immediate_count++;
-            // immediate = mirror/echo territory (act 1 only)
             if (current_act <= 2) {
+                available.push(seg.id);
+            }
+        } else if (seg.timestamp_ms <= ORIGIN_DURATION_MS) {
+            seg.layer = "origin";
+            origin_count++;
+            if (current_act >= 2) {
                 available.push(seg.id);
             }
         } else if (age < RECENT_MAX_AGE_MS) {
@@ -115,21 +117,28 @@ function tick() {
 }
 
 function evict_oldest_recent(n) {
+    var kept = [];
     var evicted = 0;
-    for (var i = 0; i < all_segments.length && evicted < n; i++) {
-        if (all_segments[i].layer === "recent") {
-            all_segments.splice(i, 1);
+    for (var i = 0; i < all_segments.length; i++) {
+        if (evicted < n && all_segments[i].layer === "recent") {
             evicted++;
-            i--;
+        } else {
+            kept.push(all_segments[i]);
         }
     }
+    all_segments = kept;
 }
+
+function seg_chroma() {}
 
 // ── utilities ──────────────────────────────────────────────────
 
 function clear() {
-    all_segments = [];
-    elapsed_ms   = 0;
+    all_segments  = [];
+    elapsed_ms    = 0;
+    first_seg_ts  = -1;
+    current_act   = 1;
+    autonomy_level = 0.0;
     post("ss.memory: cleared\n");
 }
 

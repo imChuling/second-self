@@ -1,0 +1,199 @@
+# Second Self — Engineering Changelog
+
+Critical fixes and breakthrough improvements to the SS engine.
+Each entry records **what changed**, **why**, and **where** it came from.
+
+---
+
+## 2026-10-04 — Autonomy Input Separation + Recall Buffer Cache
+
+### Separate density and dynamics inputs
+- **File**: `m4l/ss_autonomy_logic.js:74-90`
+- **What**: Removed `dynamics_level = v;` from `density()`. Added independent `dynamics(v)` handler. Updated docstring: removed phantom `silence <ms>` input (silence is tracked internally from sub-threshold density ticks), documented `dynamics` as optional with separate RMS source.
+- **Why**: `density()` was assigning the same amplitude value to both `vocal_density` (smoothed, for d_offset) and `dynamics_level` (raw, for dy_offset). The amplitude follower was double-counted in the autonomy equation: total offset at full amplitude was -0.20 instead of the intended -0.15. Musically, density ("are you singing?") and dynamics ("how loud?") are distinct parameters — a singer humming pp vs. belting ff should produce different autonomy responses. The docstring already described them as separate inputs but only `density()` existed.
+- **Behavior change**: Without a dynamics source wired in the maxpat, `dynamics_level` stays at 0.5 (neutral), so dy_offset = 0. Max autonomy shift vs. old behavior: ±0.05. To activate the dynamics dimension, wire an RMS follower → `dynamics` message in `ss.autonomy.maxpat`.
+
+### Cache query buffer reference in recall
+- **File**: `m4l/ss_recall_logic.js:156, 270, 143, 537`
+- **What**: Added `var query_buf = null;` at file scope. `loadbang()` initializes it; `do_harmony_recall()` and `attempt_proactive()` reuse it via `if (!query_buf) query_buf = new Buffer(...)` instead of `new Buffer(...)` on every call.
+- **Why**: Listener caches its Buffer references (`chroma_buf`, `mean_buf`); recall allocated a new JS Buffer object on every harmony query and every proactive recall. `new Buffer("name")` in Max JS is lightweight (it references an existing named buffer, not a new allocation), but repeated allocation is wasteful and inconsistent with listener's pattern.
+
+---
+
+## 2026-10-03 — Code Hygiene Pass
+
+### parseInt radix
+- **File**: `m4l/ss_recall_logic.js:206`
+- **What**: `parseInt(pitch)` → `parseInt(pitch, 10)`.
+- **Why**: Object keys are strings; without radix, legacy JS engines may parse `"08"`/`"09"` as octal → NaN. Max JS likely unaffected, but explicit radix costs nothing and prevents a class of silent misparse.
+
+### Deduplicate STRATEGY_NAMES
+- **File**: `m4l/ss_recall_logic.js:449-456`
+- **What**: Removed local `var names = { r: "Random", ... }` inside `strategy()`, replaced with top-level `STRATEGY_NAMES` (already defined at line 151).
+- **Why**: Two sources of truth for the same mapping. `act()` used `STRATEGY_NAMES`, `strategy()` used its own copy.
+
+### Docstring updates
+- **File**: `m4l/ss_listener_logic.js:12` — outlet 1 now documents `seg_chroma` message.
+- **File**: `m4l/ss_recall_logic.js:16` — inlet 0 now documents `seg_chroma` message.
+- **Why**: After TIV implementation, listener sends and recall receives `seg_chroma` via `send/receive ss_segment`. Docstrings were stale.
+
+### Known: buffer wraparound for rehearsals > 5 min
+- Listener's circular buffer is 5 minutes (`BUFFER_MS = 300000`). After wraparound, origin-layer segments point to overwritten audio, but recall still considers them available. No fix needed for the target 3–5 minute piece. For extended rehearsals: call `clear` between runs, or accept that origin-layer playback may use wrong audio after minute 5.
+
+---
+
+## 2026-10-03 — Architecture & Maintainability Audit
+
+**Source**: Full codebase review (4 JS files, 1021 LOC total)
+
+### Fixes applied
+
+**memory.clear() state reset**
+- **File**: `m4l/ss_memory_logic.js:137-143`
+- **What**: Added `current_act = 1` and `autonomy_level = 0.0` to `clear()`.
+- **Why**: `recall.clear()` resets both values; `memory.clear()` did not. After clear, memory would use stale act/autonomy for layer classification until new ticks arrived. Now consistent with recall.
+
+**memory docstring — removed phantom `elapsed` message**
+- **File**: `m4l/ss_memory_logic.js:20`
+- **What**: Removed `elapsed <ms>` from the inlet docstring. No `elapsed()` function exists; memory uses its own `tick()` for time tracking. Stale documentation from an earlier design.
+
+**Layer constant sync annotation**
+- **File**: `m4l/ss_recall_logic.js:45-47`
+- **What**: Added comment marking `ORIGIN_DURATION_MS`, `IMMEDIATE_WINDOW_MS`, `RECENT_MAX_AGE_MS` as mirrored from `ss_memory_logic.js`. Both files define these constants independently because Max JS has no module system; if changed in one, the other must match, or segment availability diverges silently between recall (what gets played) and memory (what gets reported/evicted).
+
+### Documented risks (no code change, accepted)
+
+**recall_logic.js concentration** (538 LOC, 53% of total)
+- 10+ responsibilities: MIDI state, chord collection, 3 strategies, TIV, chroma storage, conflict scoring, tension tracking, proactive recall, act mapping, segment registry, 8-voice management, availability classification, playback trigger.
+- Max JS has no module system, so splitting is not possible. This file is the single point of fragility — any change requires navigating 538 lines of interleaved concerns.
+
+**seg_chromas unbounded growth**
+- `seg_chromas` in recall stores raw chroma for every segment ever received. Memory evicts old segments, but recall's `seg_chromas` and `segments` dicts never shrink. A 5-minute piece (~300 entries) is fine; a 30-minute rehearsal (~1800 entries) wastes memory but won't crash. Could add eviction in a future pass if rehearsals prove problematic.
+
+**Implicit clock divergence**
+- recall.elapsed_ms increments by 100ms (autonomy tick), memory.elapsed_ms by 500ms (metro tick). Both compute segment age independently. Maximum disagreement ~400ms — negligible against 5s/60s layer boundaries. Accepted.
+
+**chroma_to_tiv duplication**
+- Identical 26-line function in `ss_listener_logic.js:39-64` and `ss_recall_logic.js:58-83`. Both need it (listener for dataset, recall for query+tension). Max JS has no imports. Must stay in sync manually.
+
+---
+
+## 2026-10-03 — Post-Implementation Audit Fixes
+
+**Source**: Self-review of 2026-10-03 innovation implementation
+
+### Parameter Shadowing Fix
+- **File**: `m4l/ss_recall_logic.js:101`
+- **What**: Renamed `compute_conflict(query_chroma, seg_chroma)` parameter to `candidate_chroma`.
+- **Why**: Parameter `seg_chroma` shadowed the outer function `seg_chroma()` (line 90, the Max message handler). No runtime bug — JS resolves the parameter correctly — but shadowing a function with a parameter of the same name invites confusion and masks errors in future edits.
+
+### Proactive Recall Zero-History Guard
+- **File**: `m4l/ss_recall_logic.js:465`
+- **What**: Added `last_chord_ms > 0` guard to the proactive recall condition. Old: `current_act >= 3 && seg_count >= 2`. New: `current_act >= 3 && seg_count >= 2 && last_chord_ms > 0`.
+- **Why**: `last_chord_ms` initializes to 0. If the performer reaches Act 3 without ever playing a MIDI chord (acts advance via vocal amplitude, not MIDI), `silence = elapsed_ms - 0` is always > 3s, causing proactive recall to fire every 2 seconds from the moment the act changes. The "silence" concept presupposes prior chord activity; without that guard, proactive recall becomes a runaway random playback generator.
+- **Impact**: Without fix, reaching Act 3 without any MIDI input causes continuous 2s-interval random recall that fills all 8 voices within 16 seconds.
+
+### Audit observations (no code change needed)
+- **Continuity bias vs. conflict penalty**: Continuity bias (temporal successor preference) can override conflict penalty scoring — the successor is selected regardless of its conflict score if it appears in the kdtree candidate pool. This is the pre-existing design (Concatenator-inspired coherence), and the kdtree's k=5 window makes the successor rarely present. Accepted as intentional.
+- **TIV function duplication**: `chroma_to_tiv()` is duplicated in `ss_listener_logic.js:39-64` and `ss_recall_logic.js:58-83`. Both must stay in sync. Max JS has no module system, so duplication is unavoidable. Flagged for attention on future edits.
+
+---
+
+## 2026-10-03 — Full Paper Innovation Points (Implemented)
+
+**Source**: Code audit + literature survey (TIV, Reflector, MAAL, MACataRT)
+
+Five innovation points implemented after self-audit cut over-designed features.
+
+### Implemented (5 points)
+1. **TIV-weighted harmonic distance** — `ss_listener_logic.js:35-64, 153-176`, `ss_recall_logic.js:54-83, 259-272`
+   - Chroma → DFT-based TIV (Bernardes et al. 2016) with perceptual weights [3, 8, 11.5, 15, 14.5, 7.5]. Dataset stores TIV instead of raw chroma; kdtree searches in perceptually-weighted space.
+
+2. **Conflict penalty scoring** — `ss_recall_logic.js:99-112, 318-351`
+   - `score = rank − α·conflict`. Semitone clash detection (Plomp & Levelt 1965). α = 1.0 − autonomy × 0.8: less autonomous → stronger dissonance avoidance.
+
+3. **Ghost proactive recall** — `ss_recall_logic.js:127-147, 461-471`
+   - Ghost-initiated playback in Acts 3–4 when silence > 3s. Key Vear Type 5→6 transition. Reuses last harmonic context; falls back to random if none.
+
+4. **Act→strategy auto-switch** — `ss_recall_logic.js:150-151, 473-481`
+   - {1:R, 2:A, 3:H, 4:H}. Dramaturgy = algorithm. No manual switching needed.
+
+5. **Harmonic tension tracking** — `ss_recall_logic.js:114-125, 421-424`
+   - TIV distance between query and recalled segment. OSC output `/ss/recall/tension` for TouchDesigner visualization and evaluation metrics.
+
+### Deferred to rehearsal
+- f0-weighted descriptors (may solve a non-problem for short monophonic segments)
+- Dynamic K (needs empirical tuning)
+- Transposition gating (high complexity, risky for live stability)
+
+### Cut
+- Self-listening density (redundant with gain control)
+- Segment quality gating (engineering, not innovation)
+- Dynamic K + voice density (arbitrary thresholds without rehearsal data)
+
+### Supporting edits
+- `ss_listener_logic.js`: sends raw `seg_chroma` to recall via `send ss_segment` for conflict scoring
+- `ss_memory_logic.js`: empty `seg_chroma()` handler prevents Max errors
+
+### References
+- Bernardes et al., "A multi-level tonal interval space…," JNMR 2016 (TIV theory)
+- Rockman, "Reflector: Arrangement-Aware Harmonic Retrieval…," arXiv:2607.22413, 2026 (nearest neighbor in harmonic retrieval)
+- Plomp & Levelt, "Tonal Consonance and Critical Bandwidth," JASA 1965 (conflict penalty basis)
+- Bernardes et al., "Tonal Tension Profile…in the Tonal Interval Space," Entropy 2020 (tension tracking)
+
+---
+
+## 2026-10-02 — Anti-Repetition + Continuity Bias
+
+**Source**: Algorithmic patterns from *The Concatenator* (Tralie & Cantil, ISMIR 2024)
+
+### Anti-Repetition Buffer
+- **File**: `m4l/ss_recall_logic.js:49-52, 172-193`
+- **What**: Ring buffer (`recent_recalls[]`, size 4) tracks recently recalled segment IDs. `filter_recent()` excludes them from the candidate pool across all three strategies (R/A/H). Graceful fallback: if filtering empties the pool, use the unfiltered pool.
+- **Why**: Without this, the ghost could recall the same segment on consecutive chord inputs, producing a looper-like effect — violating the anti-looper principle.
+- **Inspired by**: Concatenator's `r=3` repeated activation cutoff in `bayes.py:91-92`.
+
+### Continuity Bias
+- **File**: `m4l/ss_recall_logic.js:239-255`
+- **What**: In `recall_result()`, when multiple kdtree candidates pass filtering, prefer the segment that is the temporal successor of the last recalled segment (`seg_ids[last_idx + 1]`).
+- **Why**: Without this, each recall was statistically independent — the ghost's output was a random walk through harmonic space. With continuity bias, recalls can form coherent phrase fragments, making the ghost sound more like a memory and less like a sampler.
+- **Inspired by**: Concatenator's state transition probability `pd` that promotes consecutive corpus windows.
+
+---
+
+## 2026-10-02 — Voice-Steal Task Leak Fix
+
+### Task Cancellation on Voice Steal
+- **File**: `m4l/ss_recall_logic.js:59-60, 86-96, 220-224, 255`
+- **What**: Added `voice_tasks[]` array parallel to `voice_active[]`. When a voice is stolen (all 8 busy, round-robin allocates over an active voice), the old release Task is cancelled before the new segment starts.
+- **Why**: Without cancellation, the old Task fires at its original scheduled time and sets `voice_active[idx] = false` while the new segment is still playing. This could cause: (a) the voice to be allocated to a third segment mid-playback, (b) two segments fighting over the same play~ channel.
+
+---
+
+## 2026-10-02 — Memory Module Improvements
+
+### Eviction Optimization
+- **File**: `m4l/ss_memory_logic.js:120-129`
+- **What**: Replaced `splice()` inside a for-loop with single-pass filter into a new array.
+- **Why**: `splice()` in a loop is O(n²) and requires `i--` index adjustment — error-prone pattern.
+
+### Outlet Wiring
+- **File**: `m4l/ss.memory.maxpat`
+- **What**: Connected JS outlet 0 → `send ss_memory_available`, outlet 1 → `send ss_memory_layers`. Previously these outlets were dead (only outlet 2 → OSC was wired).
+- **Why**: Other devices can now `receive` memory state without parsing OSC.
+
+---
+
+## 2026-10-02 — Critical Bug Fixes
+
+### Origin/Immediate Priority Inversion
+- **Files**: `m4l/ss_recall_logic.js:291-300`, `m4l/ss_memory_logic.js:80-103`
+- **What**: Reordered `is_available()` to check `age < IMMEDIATE_WINDOW_MS` **before** `seg.timestamp_ms <= ORIGIN_DURATION_MS`.
+- **Why**: The old order classified any segment from the first 30 seconds as "origin" regardless of age. Since origin requires `act >= 2`, the entire Act I "Mirror" phase had **zero available segments** during the first 30 seconds — the core mirror/echo behavior was completely non-functional.
+- **Impact**: Show-stopping. Without this fix, the piece's opening act would be silent.
+
+### Time Base Mismatch
+- **Files**: `m4l/ss_recall_logic.js:248-251, 54`, `m4l/ss_memory_logic.js:46, 50-54`
+- **What**: Added `first_seg_ts` variable. On first segment arrival, `first_seg_ts = ts_ms` and `elapsed_ms = 0`. All subsequent segment timestamps normalized as `ts_ms - first_seg_ts`.
+- **Why**: `elapsed_ms` counted from device load (via autonomy ticks), while segment `timestamp_ms` was buffer-position-based (relative to recording start). If ss.autonomy ran for 30s before recording started, the first segment appeared 30s old on arrival and got misclassified into the wrong memory layer.
+- **Impact**: Show-stopping. Segment layer classification was arbitrary without a shared time base.

@@ -10,8 +10,7 @@
         0 — messages:
             act <1-4>               set current act
             density <0.-1.>         vocal density (from amplitude follower)
-            silence <ms>            silence duration in ms
-            dynamics <0.-1.>        current dynamics level
+            dynamics <0.-1.>        current loudness (from RMS follower, optional)
             tick                    compute and output (called by metro)
 
     Outlets:
@@ -73,19 +72,20 @@ function act(n) {
 
 function density(v) {
     v = Math.max(0, Math.min(1, v));
-    dynamics_level = v;
-    // smoothed density: running average over DENSITY_SMOOTH ticks
     density_history.push(v);
     if (density_history.length > DENSITY_SMOOTH) density_history.shift();
     var sum = 0;
     for (var i = 0; i < density_history.length; i++) sum += density_history[i];
     vocal_density = sum / density_history.length;
-    // silence tracking: count consecutive sub-threshold ticks
     if (v < SILENCE_AMP) {
-        silence_ms += 100;  // metro period is 100ms
+        silence_ms += 100;
     } else {
         silence_ms = 0;
     }
+}
+
+function dynamics(v) {
+    dynamics_level = Math.max(0, Math.min(1, v));
 }
 
 // ── compute (called each tick from metro, e.g., every 100ms) ──
