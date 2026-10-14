@@ -53,6 +53,29 @@ var W_DYNAMICS = -0.10;    // louder → autonomy decreases (asserting presence)
 
 var SILENCE_THRESHOLD_MS = 2000;  // silence longer than this starts increasing autonomy
 
+// ── semi-autonomous act transitions ───────────────────────────
+// Track performance-level metrics to suggest or auto-trigger act
+// changes, making the system a genuine Vear Type 5-6 boundary agent.
+
+var auto_act_enabled = true;
+var elapsed_ms       = 0;
+var total_silence_ms = 0;     // cumulative silence across performance
+var onset_count      = 0;     // total segments detected
+var onset_times      = [];    // timestamps of recent onsets (window)
+var ONSET_WINDOW     = 20;    // track last N onsets for density trend
+var last_act_change_ms = 0;   // prevent rapid-fire transitions
+var ACT_COOLDOWN_MS  = 8000;  // minimum time between auto-transitions
+
+// transition thresholds (tunable)
+var ACT_THRESHOLDS = {
+    // act 1→2: enough material accumulated (onset density establishes presence)
+    to_2: { min_onsets: 6, min_elapsed_ms: 15000 },
+    // act 2→3: performance intensifies (high density + dynamics)
+    to_3: { density_above: 0.45, dynamics_above: 0.55, min_elapsed_ms: 45000 },
+    // act 3→4: performer yields (sustained silence or density drop after peak)
+    to_4: { silence_ratio_above: 0.35, density_below: 0.2, min_elapsed_ms: 90000 }
+};
+
 // ── act control ────────────────────────────────────────────────
 
 function act(n) {
@@ -60,12 +83,24 @@ function act(n) {
     if (n !== current_act) {
         var prev = current_act;
         current_act = n;
+        last_act_change_ms = elapsed_ms;
         var a = ACTS[current_act];
         outlet(1, current_act);
         outlet(2, "/ss/act", current_act, a.name);
         outlet(2, "/ss/log/act", prev, current_act, a.name, autonomy);
         post("ss.autonomy: act " + current_act + " — " + a.name + "\n");
     }
+}
+
+function onset_notify() {
+    onset_count++;
+    onset_times.push(elapsed_ms);
+    if (onset_times.length > ONSET_WINDOW) onset_times.shift();
+}
+
+function set_auto_act(v) {
+    auto_act_enabled = v > 0;
+    post("ss.autonomy: auto_act " + (auto_act_enabled ? "on" : "off") + "\n");
 }
 
 // ── behavior inputs ────────────────────────────────────────────
@@ -79,6 +114,7 @@ function density(v) {
     vocal_density = sum / density_history.length;
     if (v < SILENCE_AMP) {
         silence_ms += 100;
+        total_silence_ms += 100;
     } else {
         silence_ms = 0;
     }
@@ -91,6 +127,8 @@ function dynamics(v) {
 // ── compute (called each tick from metro, e.g., every 100ms) ──
 
 function tick() {
+    elapsed_ms += 100;
+
     var a = ACTS[current_act];
 
     // density offset: more singing → lower autonomy
@@ -112,6 +150,42 @@ function tick() {
     outlet(0, autonomy);
     outlet(2, "/ss/autonomy", autonomy);
     outlet(2, "/ss/log/autonomy", autonomy, current_act, vocal_density, silence_ms, dynamics_level);
+
+    // semi-autonomous act transition evaluation
+    if (auto_act_enabled) evaluate_act_transition();
+}
+
+// ── semi-autonomous act transition logic ──────────────────────
+// The system suggests transitions based on performance-level metrics.
+// Forward-only (1→2→3→4): the dramaturgical arc does not regress.
+// The performer can always override with manual act() messages.
+
+function evaluate_act_transition() {
+    if (elapsed_ms - last_act_change_ms < ACT_COOLDOWN_MS) return;
+
+    if (current_act === 1) {
+        var t = ACT_THRESHOLDS.to_2;
+        if (onset_count >= t.min_onsets && elapsed_ms >= t.min_elapsed_ms) {
+            post("ss.autonomy: auto-transition 1→2 (onsets=" + onset_count + ")\n");
+            act(2);
+        }
+    } else if (current_act === 2) {
+        var t = ACT_THRESHOLDS.to_3;
+        if (elapsed_ms >= t.min_elapsed_ms &&
+            vocal_density > t.density_above &&
+            dynamics_level > t.dynamics_above) {
+            post("ss.autonomy: auto-transition 2→3 (density=" + vocal_density.toFixed(2) + " dynamics=" + dynamics_level.toFixed(2) + ")\n");
+            act(3);
+        }
+    } else if (current_act === 3) {
+        var t = ACT_THRESHOLDS.to_4;
+        var silence_ratio = elapsed_ms > 0 ? total_silence_ms / elapsed_ms : 0;
+        if (elapsed_ms >= t.min_elapsed_ms &&
+            (silence_ratio > t.silence_ratio_above || vocal_density < t.density_below)) {
+            post("ss.autonomy: auto-transition 3→4 (silence_ratio=" + silence_ratio.toFixed(2) + " density=" + vocal_density.toFixed(2) + ")\n");
+            act(4);
+        }
+    }
 }
 
 // ── utilities ──────────────────────────────────────────────────
@@ -120,7 +194,10 @@ function get_state() {
     var a = ACTS[current_act];
     outlet(0, autonomy);
     outlet(1, current_act);
-    post("ss.autonomy: act=" + current_act + " (" + a.name + ") autonomy=" + autonomy + "\n");
+    var silence_ratio = elapsed_ms > 0 ? total_silence_ms / elapsed_ms : 0;
+    post("ss.autonomy: act=" + current_act + " (" + a.name + ") autonomy=" + autonomy +
+         " onsets=" + onset_count + " silence_ratio=" + silence_ratio.toFixed(2) +
+         " auto=" + (auto_act_enabled ? "on" : "off") + "\n");
 }
 
 function set_weight(param, val) {
@@ -130,8 +207,20 @@ function set_weight(param, val) {
     post("ss.autonomy: " + param + " weight → " + val + "\n");
 }
 
+function set_threshold(act_name, param, val) {
+    if (ACT_THRESHOLDS[act_name] && ACT_THRESHOLDS[act_name].hasOwnProperty(param)) {
+        ACT_THRESHOLDS[act_name][param] = val;
+        post("ss.autonomy: threshold " + act_name + "." + param + " → " + val + "\n");
+    }
+}
+
 function loadbang() {
+    elapsed_ms = 0;
+    total_silence_ms = 0;
+    onset_count = 0;
+    onset_times = [];
+    last_act_change_ms = 0;
     act(1);
     tick();
-    post("ss.autonomy: ready\n");
+    post("ss.autonomy: ready (auto_act=" + (auto_act_enabled ? "on" : "off") + ")\n");
 }

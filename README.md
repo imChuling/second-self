@@ -1,12 +1,12 @@
 # Second Self: Learning to Leave
 
-Mixed-reality music performance — a singer performs with a "ghost" assembled from their own recorded traces.
+A live performance for a singer and a "ghost" assembled, during the song, from their own recorded voice and silhouette.
 
 ## Prerequisites
 
 - Ableton Live 12 (with Max for Live / Max 8.6.0+)
 - [FluCoMa toolkit](https://www.flucoma.org/download/) v1.0.9+ for Max (BSD-3, free)
-- TouchDesigner (for visuals, optional for audio-only testing)
+- Jitter (bundled with Max — visual layer, optional for audio-only testing)
 - Audio interface + mic
 - MIDI keyboard (for chord input to ss.recall)
 - Python 3 + `python-osc` (for event logging: `pip install python-osc`)
@@ -47,7 +47,7 @@ The devices talk via Max `send`/`receive`:
 - `ss_autonomy` — autonomy → recall, memory (autonomy level float)
 - `ss_act` — autonomy → recall, memory (act number 1-4)
 
-All devices also send OSC to `127.0.0.1:9000` for TouchDesigner and event logging.
+All devices also send OSC to `127.0.0.1:9000` for event logging.
 
 ## Quick Test (Audio Only)
 
@@ -70,8 +70,6 @@ python tools/osc_logger.py
 
 This creates timestamped CSV files in `logs/` — one per event type. Essential for ablation experiments (R/A/H strategy comparison) and practice-based research.
 
-Note: the logger and TouchDesigner both receive on port 9000. If you need both simultaneously, run the logger on a different port (`--port 9001`) and add a second `udpsend` in the Max patches.
-
 ## Signal Flow
 
 ```
@@ -83,7 +81,11 @@ Mic amplitude → [ss.autonomy] → autonomy level → send ss_autonomy / send s
                      ↑ (act 1-4 buttons)
 segments + act + autonomy → [ss.memory] → layer classification + eviction
                                    ↓ (OSC port 9000)
-                            TouchDesigner (visuals) / osc_logger.py
+                            osc_logger.py (event log CSV)
+
+Camera → [ss.visual] (Jitter, planned — gated by 2026-10-25 checkpoint)
+           silhouette ring buffer, recalled by the same segment timestamps
+           via receive ss_segment → VHS degradation → jit.world
 ```
 
 ## File Structure
@@ -100,8 +102,6 @@ SS/
 │   ├── ss_recall_logic.js      JS: MIDI chord → chroma query, R/A/H strategies, availability
 │   ├── ss_autonomy_logic.js    JS: act envelope + density/silence/dynamics offsets
 │   └── ss_memory_logic.js      JS: origin/recent/immediate classification
-├── td/
-│   └── osc_receiver.py         TD Python script: OSC In setup template
 ├── tools/
 │   └── osc_logger.py           Standalone OSC → CSV logger
 ├── logs/                       Rehearsal/performance event logs (CSV)

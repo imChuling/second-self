@@ -1,11 +1,11 @@
 # Second Self — Project Conventions
 
 ## What This Is
-A mixed-reality music performance: singer + audiovisual "ghost" made from their own recorded traces. Four M4L devices + TouchDesigner. CPU-only (M2 MacBook Air).
+A live performance: singer + a "ghost" assembled during the song from their own recorded voice and silhouette. Four M4L audio devices + one planned Jitter visual device. No discrete GPU, no neural inference (M2 MacBook Air). Do not describe this project as "mixed reality" — silhouette projection is not MR.
 
 ## Code Layout
 - `m4l/` — Max for Live devices (.maxpat) and JS logic (.js). Each device has paired files: `ss.<name>.maxpat` + `ss_<name>_logic.js`.
-- `td/` — TouchDesigner project (receives OSC from M4L).
+- Visual layer (planned, gated by the 2026-10-25 checkpoint): a fifth M4L device `ss.visual` built in Jitter. It shares segment timestamps via `receive ss_segment` — no OSC hop.
 - `data/` — Test audio/MIDI data.
 - `logs/` — Rehearsal event logs.
 
@@ -19,11 +19,20 @@ A mixed-reality music performance: singer + audiovisual "ghost" made from their 
 ## Signal Flow
 ```
 ss.listener (analyze vocal) → ss_segment / ss_descriptors / ss_tree (shared)
-ss.autonomy (amplitude → 4-act state machine) → ss_autonomy (float) + ss_act (int)
-ss.memory (segment aging/eviction) → layer classification
-ss.recall (MIDI chord → chroma → kdtree → poly~ 8 voices) → stereo output
-  recall receives: ss_segment, ss_autonomy, ss_act — filters by availability
-All devices → OSC 127.0.0.1:9000 → TouchDesigner / osc_logger.py
+  ├─ seg_chroma <id> <c0..c11>           → recall + memory (harmony)
+  ├─ seg_desc <id> <rms zcr crest entropy flux dur_ms> → recall + memory (timbre)
+  └─ onset_notify                        → autonomy (act transition tracking)
+ss.autonomy (amplitude + onset density → 4-act state machine)
+  ├─ ss_autonomy (float) + ss_act (int)
+  └─ semi-autonomous act transitions (forward-only 1→2→3→4, 8s cooldown)
+ss.memory (segment aging/eviction + TIV topology graph)
+  ├─ layer classification
+  └─ associative jumps: graph edges sorted by TIV distance (most distant first)
+ss.recall (MIDI chord → chroma → kdtree → timbral re-rank → poly~ 8 voices)
+  ├─ timbral re-ranking: autonomy < 0.5 → prefer similar (罔两), > 0.5 → different (物化)
+  ├─ associative jumps: autonomy > 0.6 → follow topology to distant segments
+  └─ recall receives: ss_segment, ss_autonomy, ss_act — filters by availability
+All devices → OSC 127.0.0.1:9000 → osc_logger.py (event log only)
 ```
 
 ## Segment Availability (shared logic in recall + memory)
@@ -33,6 +42,30 @@ All devices → OSC 127.0.0.1:9000 → TouchDesigner / osc_logger.py
 | Immediate | age < 5s | act <= 2 |
 | Recent | age 5-60s | always |
 | Old | age > 60s | autonomy > 0.4 |
+
+At autonomy > 0.6, recall can bypass kdtree results and follow the memory topology graph (associative jump) to the most harmonically distant available segment.
+
+## Semi-Autonomous Act Transitions
+Forward-only (1→2→3→4), 8s cooldown between transitions. Toggleable via `set_auto_act 0/1`.
+
+| Transition | Condition |
+|------------|-----------|
+| 1→2 | onset_count >= 6 AND elapsed >= 15s |
+| 2→3 | density > 0.45 AND dynamics > 0.55 AND elapsed >= 45s |
+| 3→4 | silence_ratio > 0.35 OR density < 0.2, AND elapsed >= 90s |
+
+Thresholds tunable at runtime via `set_threshold <act_name> <param> <val>` (e.g., `set_threshold to_2 min_onsets 8`).
+
+## Timbral Descriptors (per segment)
+Computed by listener, broadcast via `seg_desc`, stored in memory + recall:
+- **rms** — root-mean-square energy
+- **zcr** — zero crossing rate (brightness proxy)
+- **crest** — crest factor (peak/rms, transient vs. sustained)
+- **entropy** — Shannon entropy of chroma distribution (tonal focus)
+- **flux** — frame-to-frame chroma Euclidean distance (harmonic stability)
+- **dur_ms** — segment duration
+
+Used for timbral re-ranking in recall: `desc_distance()` with perceptual weights. Low autonomy prefers timbrally similar segments (mirror/罔两); high autonomy prefers different (transformation/物化).
 
 ## OSC Protocol (port 9000)
 ### Live events
@@ -45,6 +78,7 @@ All devices → OSC 127.0.0.1:9000 → TouchDesigner / osc_logger.py
 - `/ss/memory/layers <origin> <recent> <immediate>` — layer counts
 - `/ss/memory/total <int>` — total segments
 - `/ss/memory/available <int>` — available for recall
+- `/ss/memory/assoc <from_id> <to_id> <distance>` — associative jump triggered
 
 ### Event log (for recording/ablation)
 - `/ss/log/recall <seg_id> <strategy> <voice> <autonomy> <pan> <dur_ms> <tension>`
@@ -52,10 +86,11 @@ All devices → OSC 127.0.0.1:9000 → TouchDesigner / osc_logger.py
 - `/ss/log/autonomy <autonomy> <act> <vocal_density> <silence_ms> <dynamics>`
 - `/ss/log/onset <seg_id> <start_samp> <length_samp> <timestamp_ms> <count>`
 - `/ss/log/analysis <seg_id> <chroma_frames> <chroma_bins>`
+- `/ss/log/descriptors <seg_id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>` — timbral descriptors
 - `/ss/log/memory <elapsed_ms> <act> <autonomy> <origin> <recent> <immediate> <available>`
 
 ## Key Principles
 - Song-first: engineering serves the 3-5 minute piece, not the other way around.
 - Anti-looper: if a looper could do it, redesign.
-- CPU-only: no neural inference, no GPU compute.
+- No discrete GPU, no neural inference. Jitter rendering on the integrated GPU is fine; never write "entirely on CPU".
 - Vear Type 5-6 boundary: autonomous decisions via rules, not learning.

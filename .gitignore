@@ -10,10 +10,6 @@ Backup/
 # Max
 *.maxpresets
 
-# TouchDesigner
-*.toe.lck
-*.toe.dir/
-
 # Python
 __pycache__/
 *.pyc

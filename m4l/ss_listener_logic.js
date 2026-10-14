@@ -29,9 +29,11 @@ var prev_onset    = 0;
 var seg_count     = 0;
 var recording     = false;
 var current_id    = "";
+var current_start  = 0;
+var current_length = 0;
 
 // Buffer objects for reading chroma analysis results
-var chroma_buf, mean_buf;
+var chroma_buf, mean_buf, corpus_buf;
 
 // ── TIV transformation (Bernardes et al. 2016) ────────────────
 var TIV_WEIGHTS = [3, 8, 11.5, 15, 14.5, 7.5];
@@ -67,9 +69,9 @@ function chroma_to_tiv(chroma) {
 function loadbang() {
     sr = samplerate || 44100;
     recalc();
-    // resize temp buffers to exactly 12 frames (12-dim chroma vector)
     mean_buf = new Buffer("_mean_temp");
     mean_buf.send("sizeinsamps", 12);
+    corpus_buf = new Buffer("ss_corpus");
     post("ss.listener: ready (sr=" + sr + ", buf=" + BUFFER_MS + "ms)\n");
 }
 
@@ -117,6 +119,8 @@ function onset(sync_pos) {
 
     seg_count++;
     current_id = "seg_" + seg_count;
+    current_start = seg_start;
+    current_length = seg_length;
     var ts_ms = Math.round((seg_start / sr) * 1000);
 
     // trigger chroma analysis on the segment (outlet 0 → fluid.buf.chroma~)
@@ -134,12 +138,89 @@ function onset(sync_pos) {
     prev_onset = cur;
 }
 
+// ── time-domain feature extraction (from audio buffer) ────────
+
+function compute_time_features(start, length) {
+    if (!corpus_buf) corpus_buf = new Buffer("ss_corpus");
+    var hop = Math.max(1, Math.floor(length / 8192));
+    var sum_sq = 0.0;
+    var peak = 0.0;
+    var sign_changes = 0;
+    var prev_sign = 0;
+    var count = 0;
+
+    for (var i = 0; i < length; i += hop) {
+        var s = corpus_buf.peek(1, start + i);
+        sum_sq += s * s;
+        var abs_s = s < 0 ? -s : s;
+        if (abs_s > peak) peak = abs_s;
+        var sign = s >= 0 ? 1 : -1;
+        if (count > 0 && sign !== prev_sign) sign_changes++;
+        prev_sign = sign;
+        count++;
+    }
+
+    var rms = count > 0 ? Math.sqrt(sum_sq / count) : 0;
+    var zcr = count > 1 ? sign_changes / (count - 1) : 0;
+    var crest = rms > 0.0001 ? peak / rms : 1;
+    return { rms: rms, zcr: zcr, crest: crest };
+}
+
+// ── chroma-derived features (from analysis buffer) ────────────
+
+function compute_chroma_entropy(nframes, nchans) {
+    var num_bins = Math.min(nchans, 12);
+    var total_entropy = 0;
+    var valid_frames = 0;
+
+    for (var f = 0; f < nframes; f++) {
+        var sum = 0;
+        var bins = [];
+        for (var c = 0; c < num_bins; c++) {
+            var v = chroma_buf.peek(c + 1, f);
+            if (v < 0) v = 0;
+            bins.push(v);
+            sum += v;
+        }
+        if (sum < 0.0001) continue;
+        var entropy = 0;
+        for (var c = 0; c < num_bins; c++) {
+            var p = bins[c] / sum;
+            if (p > 0.0001) entropy -= p * Math.log(p);
+        }
+        total_entropy += entropy;
+        valid_frames++;
+    }
+    return valid_frames > 0 ? total_entropy / valid_frames : 0;
+}
+
+function compute_chroma_flux(nframes, nchans) {
+    var num_bins = Math.min(nchans, 12);
+    if (nframes < 2) return 0;
+
+    var total_flux = 0;
+    var prev = [];
+    for (var c = 0; c < num_bins; c++) {
+        prev.push(chroma_buf.peek(c + 1, 0));
+    }
+    for (var f = 1; f < nframes; f++) {
+        var dist = 0;
+        for (var c = 0; c < num_bins; c++) {
+            var cur = chroma_buf.peek(c + 1, f);
+            var d = cur - prev[c];
+            dist += d * d;
+            prev[c] = cur;
+        }
+        total_flux += Math.sqrt(dist);
+    }
+    return total_flux / (nframes - 1);
+}
+
 // ── called when fluid.buf.chroma~ finishes ─────────────────────
 
 function analysis_done() {
     if (!current_id) return;
 
-    // read the chroma temp buffer, compute mean, write to _mean_temp
     if (!chroma_buf) chroma_buf = new Buffer("_chroma_temp");
     if (!mean_buf)   mean_buf   = new Buffer("_mean_temp");
 
@@ -168,6 +249,16 @@ function analysis_done() {
         mean_chroma[4], mean_chroma[5], mean_chroma[6], mean_chroma[7],
         mean_chroma[8], mean_chroma[9], mean_chroma[10], mean_chroma[11]);
 
+    // multi-dimensional descriptors: time-domain + chroma-derived
+    var tf = compute_time_features(current_start, current_length);
+    var entropy = compute_chroma_entropy(nframes, nchans);
+    var flux = compute_chroma_flux(nframes, nchans);
+    var dur_ms = Math.round((current_length / sr) * 1000);
+
+    // broadcast descriptors to recall + memory
+    outlet(1, "seg_desc", current_id,
+        tf.rms, tf.zcr, tf.crest, entropy, flux, dur_ms);
+
     // convert to TIV for perceptually-weighted kdtree search
     var tiv = chroma_to_tiv(mean_chroma);
     for (var i = 0; i < 12; i++) {
@@ -178,6 +269,8 @@ function analysis_done() {
 
     outlet(3, "rebuild", 1);
     outlet(3, "/ss/log/analysis", current_id, nframes, num_bins);
+    outlet(3, "/ss/log/descriptors", current_id,
+        tf.rms, tf.zcr, tf.crest, entropy, flux, dur_ms);
 }
 
 // ── utilities ──────────────────────────────────────────────────

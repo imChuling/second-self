@@ -20,7 +20,7 @@
     Outlets:
         0 — to fluid.kdtree~: query messages
         1 — playback: play <buffer_start> <length> <gain> <pan>
-        2 — to OSC/TD: /ss/recall events
+        2 — to OSC: /ss/recall events
         3 — status: strategy name, match info
 */
 
@@ -89,6 +89,10 @@ var seg_chromas = {};           // { id: [12 chroma values] }
 var last_query_chroma = null;   // raw chroma of last query
 var last_query_tiv = null;      // TIV of last query
 
+// ── multi-dimensional descriptor storage ──────────────────────
+var seg_descs = {};             // { id: { rms, zcr, crest, entropy, flux, dur_ms } }
+var last_recalled_desc = null;  // descriptors of last recalled segment
+
 function seg_chroma() {
     var args = arrayfromargs(arguments);
     if (args.length < 13) return;
@@ -96,6 +100,29 @@ function seg_chroma() {
     var chroma = [];
     for (var i = 1; i <= 12; i++) chroma.push(args[i]);
     seg_chromas[id] = chroma;
+}
+
+function seg_desc() {
+    var args = arrayfromargs(arguments);
+    if (args.length < 7) return;
+    seg_descs[args[0]] = {
+        rms:     args[1],
+        zcr:     args[2],
+        crest:   args[3],
+        entropy: args[4],
+        flux:    args[5],
+        dur_ms:  args[6]
+    };
+}
+
+function desc_distance(a, b) {
+    if (!a || !b) return 0;
+    var dr = (a.rms - b.rms) * 10;
+    var dz = (a.zcr - b.zcr) * 15;
+    var dc = (a.crest - b.crest) / 3;
+    var de = (a.entropy - b.entropy) * 4;
+    var df = (a.flux - b.flux) * 15;
+    return Math.sqrt(dr*dr + dz*dz + dc*dc + de*de + df*df);
 }
 
 // ── conflict penalty (Plomp & Levelt 1965) ────────────────────
@@ -137,6 +164,17 @@ function attempt_proactive() {
     if (seg_count < 2) return;
     last_proactive_ms = elapsed_ms;
 
+    // at high autonomy with a recent recall, try associative jump
+    // (follow the memory topology to a distant segment — 物化)
+    if (autonomy_level > 0.6 && last_recalled_id !== null) {
+        var jump_target = find_associative_target(last_recalled_id);
+        if (jump_target !== null) {
+            outlet(3, "strategy", "Associative");
+            trigger_playback(jump_target);
+            return;
+        }
+    }
+
     if (last_query_tiv !== null) {
         if (!query_buf) query_buf = new Buffer("_query_chroma");
         for (var i = 0; i < 12; i++) {
@@ -146,6 +184,39 @@ function attempt_proactive() {
     } else {
         do_random_recall();
     }
+}
+
+// ── associative recall (topology jumps) ───────────────────────
+// Uses seg_chromas to compute TIV distances inline (the topology
+// graph lives in memory, but recall needs its own lookup for
+// segments it knows about).
+
+function find_associative_target(from_id) {
+    var from_chroma = seg_chromas[from_id];
+    if (!from_chroma) return null;
+    var from_tiv = chroma_to_tiv(from_chroma);
+
+    var best_id = null;
+    var best_dist = -1;
+    var pool = get_available_ids();
+    pool = filter_recent(pool);
+
+    for (var i = 0; i < pool.length; i++) {
+        var cand_chroma = seg_chromas[pool[i]];
+        if (!cand_chroma) continue;
+        var cand_tiv = chroma_to_tiv(cand_chroma);
+        var dist = 0;
+        for (var k = 0; k < 12; k++) {
+            var d = from_tiv[k] - cand_tiv[k];
+            dist += d * d;
+        }
+        dist = Math.sqrt(dist);
+        if (dist > best_dist) {
+            best_dist = dist;
+            best_id = pool[i];
+        }
+    }
+    return best_id;
 }
 
 // ── act-to-strategy mapping ───────────────────────────────────
@@ -323,7 +394,7 @@ function recall_result() {
     var args = arrayfromargs(arguments);
     if (args.length < 1) return;
 
-    // filter: available + not recently recalled, score with conflict penalty
+    // filter: available + not recently recalled, score with conflict + timbral
     var scored = [];
     var alpha = 1.0 - autonomy_level * 0.8;
     for (var i = 0; i < args.length; i++) {
@@ -339,7 +410,19 @@ function recall_result() {
             conflict = compute_conflict(last_query_chroma, seg_chromas[args[i]]);
         }
         var rank_score = (args.length - i) / args.length;
-        scored.push({ id: args[i], score: rank_score - alpha * conflict });
+
+        // timbral re-ranking: at low autonomy prefer similar timbre
+        // to last recalled segment; at high autonomy prefer different
+        var timbral_score = 0;
+        if (last_recalled_desc && seg_descs[args[i]]) {
+            var tdist = desc_distance(last_recalled_desc, seg_descs[args[i]]);
+            var timbral_weight = 0.15;
+            // autonomy > 0.5: reward distance (transformation / 物化)
+            // autonomy < 0.5: reward proximity (mirror / 罔两)
+            timbral_score = (autonomy_level > 0.5 ? 1 : -1) * tdist * timbral_weight;
+        }
+
+        scored.push({ id: args[i], score: rank_score - alpha * conflict + timbral_score });
     }
 
     // fallback: any available, then raw first
@@ -356,7 +439,7 @@ function recall_result() {
     var best_id = scored[0].id;
 
     // continuity bias: prefer temporally adjacent to last recalled
-    if (last_recalled_id !== null && scored.length > 1) {
+    if (last_recalled_id !== null && scored.length > 1 && autonomy_level < 0.6) {
         var last_idx = -1;
         for (var i = 0; i < seg_ids.length; i++) {
             if (seg_ids[i] === last_recalled_id) { last_idx = i; break; }
@@ -421,6 +504,7 @@ function trigger_playback(seg_id) {
     outlet(1, "ramp", end_ms, dur_ms);
 
     record_recall(seg_id);
+    last_recalled_desc = seg_descs[seg_id] || null;
 
     var tension = compute_tension(seg_id);
     outlet(2, "/ss/recall", seg_id, seg.timestamp_ms, autonomy_level, pan);
@@ -524,7 +608,9 @@ function clear() {
     NOTE_HOLD = {};
     recent_recalls = [];
     last_recalled_id = null;
+    last_recalled_desc = null;
     seg_chromas = {};
+    seg_descs = {};
     last_query_chroma = null;
     last_query_tiv = null;
     last_chord_ms = 0;

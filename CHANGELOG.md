@@ -5,6 +5,67 @@ Each entry records **what changed**, **why**, and **where** it came from.
 
 ---
 
+## 2026-10-14 — Scope Cut: TouchDesigner → Jitter, "Mixed Reality" Removed
+
+**Source**: Strict project audit for portfolio positioning. `td/` contained only a 48-line commented-out Python stub; no `.toe` ever existed. The project called itself "mixed-reality" with zero visual implementation.
+
+### Removed
+- `td/` directory and `.gitignore` TouchDesigner entries.
+- Every "mixed reality" / MR claim (README, CONVENTIONS.md, project brief §MR 定位, NIME skeleton §2.4, Milgram & Kishino citation). Silhouette projection has no spatial registration and is not MR in Milgram's sense. The project brief's "空间共存" and "双向作用" claims are withdrawn; only "时间混合" (now and minutes-ago in one frame) survives.
+
+### Retargeted
+- Visual layer: TouchDesigner → Jitter, as a planned fifth M4L device `ss.visual`. Rationale: stays in one ecosystem, receives the same `segment` message via `send/receive` (no OSC hop), and audio `buffer~` + visual `jit.matrixset` share one timestamp — "shared audiovisual memory" (paper contribution 2) becomes literally true. OSC is now event-logging only.
+- Hard checkpoint moved to 2026-10-25 with a precondition: engine running + one full rehearsal in `logs/`. Three days, pass = silhouette + 30s delayed playback + VHS degradation visible; fail = cut visuals, piece becomes audio-only (segments carry position via pan/spread, not a body).
+- Key principle reworded: "CPU-only, no GPU compute" → "no discrete GPU, no neural inference" (integrated-GPU Jitter rendering is fine; matches NIME skeleton §4).
+
+### Known: engine has never been run
+- `logs/` and `data/` are empty. `onset_notify` has no sender; `dynamics` has no source (so auto act transitions 1→2 and 2→3 cannot fire); `get_associative_jump()` in memory is never invoked (recall does its own brute-force scan). These block the 10-25 checkpoint precondition and are the next work item.
+
+---
+
+## 2026-10-14 — Portfolio-Grade Analytical Depth
+
+**Source**: Technical depth audit for grad school portfolio positioning (SS as lead project alongside Quill).
+
+Three additions that elevate SS from a routing engine to a system with genuine analytical and decision-making depth — each defensible in a NIME paper.
+
+### 1. Multi-dimensional spectral descriptors (listener)
+- **Files**: `m4l/ss_listener_logic.js:143-217, 252-273`
+- **What**: Added 6 per-segment timbral descriptors computed from raw audio + chroma analysis: RMS energy, zero crossing rate, crest factor, chroma entropy (Shannon), chroma flux (frame-to-frame Euclidean distance), segment duration. Broadcast via `seg_desc` message and logged at `/ss/log/descriptors`.
+- **Why**: The system previously made recall decisions using only harmony (TIV). Timbral descriptors enable the ghost to distinguish a whispered note from a belted one, a sustained vowel from a percussive consonant — perceptual dimensions critical for a vocal performance system.
+- **Implementation detail**: Time-domain features (RMS, ZCR, crest) read from `ss_corpus` buffer with adaptive hop size (max 8192 samples). Chroma-derived features (entropy, flux) read from `_chroma_temp` buffer post-analysis.
+
+### 2. Memory topology with associative recall (memory + recall)
+- **Files**: `m4l/ss_memory_logic.js:52-63, 152-275`, `m4l/ss_recall_logic.js` (seg_desc storage, desc_distance, timbral re-ranking, associative jump)
+- **What**: TIV distance graph between all segments (top-8 most distant neighbors per node, sorted descending). At high autonomy (> 0.6), recall follows topology edges to harmonically distant segments ("associative jump"). Timbral re-ranking adjusts kdtree results: low autonomy → prefer timbrally similar (mirror/罔两), high autonomy → prefer different (transformation/物化).
+- **Why**: Without topology, the ghost's recall was purely reactive (responding to the performer's chord input). The topology graph gives the ghost its own navigation through the corpus — it can "associate" between distant harmonic regions, creating the anti-looper behavior that is the project's core design principle.
+- **Architecture decision**: Kept kdtree 12-dim TIV-only for harmony search; timbral descriptors used for re-ranking (separation of concerns). This is cleaner and more defensible than a high-dimensional mixed-feature kdtree.
+
+### 3. Semi-autonomous act transitions (autonomy)
+- **Files**: `m4l/ss_autonomy_logic.js:56-77, 95-104, 163-189, 210-215`
+- **What**: Performance-level metrics (onset count, vocal density, dynamics, silence ratio) drive forward-only act transitions (1→2→3→4) with 8s cooldown. Thresholds configurable at runtime via `set_threshold`. Toggleable via `set_auto_act`.
+- **Why**: Manual act changes require the performer to break flow and interact with a controller — antithetical to the "song-first" principle. The system now reads the performance's natural arc (material accumulation → intensification → yielding) and transitions autonomously. This is the key Vear Type 5→6 move: the system makes dramaturgical decisions, not just signal-level ones.
+- **Transition logic**: Act 1→2 on material threshold (6+ onsets, 15s elapsed). Act 2→3 on intensification (density > 0.45, dynamics > 0.55, 45s elapsed). Act 3→4 on yielding (silence ratio > 0.35 or density drop, 90s elapsed).
+
+### New messages (inlet)
+- `seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>` — timbral descriptors (memory + recall)
+- `onset_notify` — onset event for act transition tracking (autonomy)
+- `set_auto_act <0|1>` — toggle semi-autonomous transitions (autonomy)
+- `set_threshold <act_name> <param> <val>` — tune transition thresholds (autonomy)
+
+### New OSC messages
+- `/ss/log/descriptors <seg_id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>` — per-segment timbral log
+- `/ss/memory/assoc <from_id> <to_id> <distance>` — associative jump event
+
+### Patch wiring needed
+- Route `onset_notify` from listener → autonomy (for onset counting)
+- Wire RMS follower → `dynamics` message in `ss.autonomy.maxpat` (enables dynamics-based transitions)
+
+### chroma_to_tiv duplication note
+`chroma_to_tiv()` is now in 3 files: listener, memory, recall. Max JS has no module system. All three must stay in sync.
+
+---
+
 ## 2026-10-04 — Autonomy Input Separation + Recall Buffer Cache
 
 ### Separate density and dynamics inputs
