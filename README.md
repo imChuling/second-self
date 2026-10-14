@@ -43,6 +43,7 @@ Live only loads `.amxd`, not `.maxpat`. For each device:
 - Mic → vocal audio track → `ss.listener` → `ss.autonomy` → main out (both pass audio through)
 - MIDI keyboard → MIDI track → `ss.recall` → main out (the ghost)
 - Set the Live Set sample rate to 44.1 kHz or send `set_samplerate <sr>` to listener and recall
+- **Start Live's transport** at the song's tempo: recalls are released on the next beat (`metro 4n @quantize 4n`). If the transport is stopped, each recall plays after a 1.5 s fallback instead. The `sync` toggle on the device (or `set_beat_sync 0`) disables quantization; `set_beat_timeout <ms>` changes the fallback.
 
 ### Inter-device communication
 
@@ -73,7 +74,7 @@ The logic in `m4l/*_logic.js` runs under node with stubs for the Max globals (`o
 node --test 'test/*.test.js'
 ```
 
-`test/max_stub.js` is the stub, `test/load.js` loads a logic file into an isolated `vm` context. Tests cover TIV, conflict scoring, the availability table, voice allocation, proactive/associative recall, act transitions, dynamics normalization, onset segmentation and descriptor extraction. They do not exercise FluCoMa objects or the patches themselves.
+`test/max_stub.js` is the stub, `test/load.js` loads a logic file into an isolated `vm` context. Tests cover TIV, conflict scoring, the availability table, voice allocation, beat-sync queueing and its fallback, proactive/associative recall, act transitions, dynamics normalization, onset segmentation and descriptor extraction. They do not exercise FluCoMa objects or the patches themselves.
 
 ## Event logging
 
@@ -95,7 +96,8 @@ Mic ──► [ss.listener]  record~ ss_corpus (5 min, non-looping)
              │         autonomy = clamp(act baseline + density/silence/dynamics offsets)
              │         acts 1→2→3→4 advance on performance metrics (8 s cooldown, forward-only)
              ▼ send ss_autonomy / ss_act
-MIDI ──► [ss.recall]   chord → chroma → TIV → kdtree k=5 → conflict penalty + timbral re-rank → poly~ 8 voices ──► out
+MIDI ──► [ss.recall]   chord → chroma → TIV → kdtree k=5 → conflict penalty + timbral re-rank
+                       → queue until Live's next beat (1.5 s fallback) → poly~ 8 voices ──► out
                        memory layers: immediate / origin / recent / old, gated by act + autonomy
                        proactive recall in acts 3–4; associative jump at autonomy > 0.6
 All devices ──► OSC 127.0.0.1:9000 ──► tools/osc_logger.py
@@ -132,6 +134,7 @@ SS/
 | `/ss/recall` | seg_id timestamp_ms autonomy pan | ss.recall |
 | `/ss/recall/tension` | TIV distance query↔segment, −1 if unavailable | ss.recall |
 | `/ss/recall/assoc` | from_id to_id tiv_distance | ss.recall |
+| `/ss/recall/quantize` | ms the recall waited for the beat (0 when sync is off) | ss.recall |
 | `/ss/autonomy` | float 0–1, every 100 ms | ss.autonomy |
 | `/ss/act` | int name | ss.autonomy |
 | `/ss/onset` | seg_id count timestamp_ms | ss.listener |

@@ -5,6 +5,19 @@ Each entry records **what changed**, **why**, and **where** it came from.
 
 ---
 
+## 2026-10-14 — Beat-Synchronized Playback
+
+**Source**: The paper abstract and project brief claimed "beat-synchronized" recall; the code triggered playback immediately. Implemented rather than retracted.
+
+- **Files**: `m4l/ss_recall_logic.js` (`trigger_playback()` → queue, `beat()`, `flush_pending()`, `play_now()`, `set_beat_sync()`, `set_beat_timeout()`), `m4l/ss.recall.maxpat` (obj-40..46), `test/recall.test.js` (+5 tests).
+- **What**: `trigger_playback()` now enqueues; a `beat` message from `metro 4n @active 1 @quantize 4n` (Live's transport) flushes the queue in order. A `Task` set when the first item is queued releases it after `BEAT_TIMEOUT_MS` (1500) if no beat arrives; a beat cancels the task. `set_beat_sync 0` flushes and plays immediately from then on (UI toggle on the device, default on). Each play emits `/ss/recall/quantize <waited_ms>`.
+- **Why the fallback**: a note-value `metro` only fires while Live's transport runs. Without the timeout, forgetting to press play would silence the ghost for the whole piece. The 1.5 s ceiling also bounds latency below ~40 bpm.
+- **Resolution**: `waited_ms` uses `elapsed_ms` (100 ms autonomy ticks), enough for the paper's latency distribution; a finer clock would need `Date` in Max js and a stub for it.
+- **Quantization grid**: quarter notes, hard-coded in the metro. Change `4n` → `8n` in the patch for eighths; not exposed as a message because it has not been needed yet.
+- **Tests**: queue holds until `beat()`, wait is reported, multiple recalls flush in order to distinct voices, timeout releases at exactly 1500 ms and a later beat does not replay, a beat cancels the timeout, `set_beat_sync 0` flushes, `clear()` drops the queue and the timer.
+
+---
+
 ## 2026-10-14 — Refactor: Three Devices, Offline Test Suite, ss.recall as Instrument
 
 **Source**: Structural audit after the wiring fixes. Goal: remove duplicated state, make 1400 LOC of never-run logic verifiable without Ableton, and fix a device-type error that would have blocked the first rehearsal.

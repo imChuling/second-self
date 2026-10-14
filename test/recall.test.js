@@ -6,9 +6,10 @@ const { load } = require("./load");
 const SR = 44100;
 const HALF_SEC = 22050;
 
-function fresh() {
+function fresh(opts) {
     const r = load("ss_recall_logic.js");
     r.loadbang();
+    if (!(opts && opts.beatSync)) r.set_beat_sync(0);   // most tests want immediate playback
     r.__test.clearOut();
     return r;
 }
@@ -202,6 +203,65 @@ test("layer report every 500ms on OSC and status outlets", () => {
     assert.equal(r.__test.last(3, "available").args[1], 3);
 });
 
+test("beat sync: playback waits for the next beat and reports the wait", () => {
+    const r = fresh({ beatSync: true });
+    addSeg(r, "a", 0); addSeg(r, "b", 1000);
+    tick(r, 100, 0.1);
+    r.trigger_playback("a");
+    assert.equal(r.__test.calls(1, "jump").length, 0);
+    tick(r, 3, 0.1);                         // 300ms pass
+    r.beat();
+    assert.equal(r.__test.calls(1, "jump").length, 1);
+    assert.equal(r.__test.last(2, "/ss/recall/quantize").args[1], 300);
+    assert.equal(r.last_recalled_id, "a");
+});
+
+test("beat sync: several recalls queued on one beat play in order", () => {
+    const r = fresh({ beatSync: true });
+    addSeg(r, "a", 0); addSeg(r, "b", 1000); addSeg(r, "c", 2000);
+    tick(r, 100, 0.1);
+    r.trigger_playback("a"); r.trigger_playback("b"); r.trigger_playback("c");
+    r.beat();
+    const targets = r.__test.calls(1, "target").map(c => c.args[1]);
+    assert.deepEqual(targets, [1, 2, 3]);
+    assert.equal(r.pending.length, 0);
+});
+
+test("beat sync: with the transport stopped the timeout releases the queue", () => {
+    const r = fresh({ beatSync: true });
+    addSeg(r, "a", 0); addSeg(r, "b", 1000);
+    tick(r, 100, 0.1);
+    r.trigger_playback("a");
+    r.__test.advance(1499);
+    assert.equal(r.__test.calls(1, "jump").length, 0);
+    r.__test.advance(1);
+    assert.equal(r.__test.calls(1, "jump").length, 1);
+    r.beat();                                // a later beat must not replay it
+    assert.equal(r.__test.calls(1, "jump").length, 1);
+});
+
+test("beat sync: a beat cancels the pending timeout", () => {
+    const r = fresh({ beatSync: true });
+    addSeg(r, "a", 0); addSeg(r, "b", 1000);
+    tick(r, 100, 0.1);
+    r.trigger_playback("a");
+    r.beat();
+    r.__test.advance(2000);
+    assert.equal(r.__test.calls(1, "jump").length, 1);
+});
+
+test("beat sync: turning it off flushes the queue immediately", () => {
+    const r = fresh({ beatSync: true });
+    addSeg(r, "a", 0); addSeg(r, "b", 1000);
+    tick(r, 100, 0.1);
+    r.trigger_playback("a");
+    r.set_beat_sync(0);
+    assert.equal(r.__test.calls(1, "jump").length, 1);
+    r.trigger_playback("b");
+    assert.equal(r.__test.calls(1, "jump").length, 2);
+    assert.equal(r.__test.last(2, "/ss/recall/quantize").args[1], 0);
+});
+
 test("clear resets everything", () => {
     const r = fresh();
     addSeg(r, "a", 0); r.record_recall("a"); tick(r, 7, 0.5);
@@ -211,4 +271,11 @@ test("clear resets everything", () => {
     assert.equal(r.layer_tick, 0);
     assert.equal(r.last_recalled_id, null);
     assert.deepEqual(Array.from(r.recent_recalls), []);
+    const b = fresh({ beatSync: true });
+    addSeg(b, "a", 0); addSeg(b, "b", 1000); tick(b, 100, 0.1);
+    b.trigger_playback("a");
+    b.clear();
+    assert.equal(b.pending.length, 0);
+    b.__test.advance(2000);
+    assert.equal(b.__test.calls(1, "jump").length, 0);
 });

@@ -21,6 +21,7 @@ A live performance: singer + a "ghost" assembled during the song from their own 
 - Named FluCoMa objects (fluid.dataset~, fluid.kdtree~) are shared across M4L devices in the same Live Set.
 - Max 8 `js` has no `require`/`include`. `chroma_to_tiv()` is therefore duplicated in listener and recall; `test/listener.test.js` asserts the two agree. Do not add a third copy — put shared logic in recall.
 - The logic files are testable because every Max global they touch is stubbed in `test/max_stub.js`. If you use a new Max API in a logic file, add it to the stub.
+- Note-value `metro` (e.g. `metro 4n @quantize 4n`) follows Live's transport inside M4L and does not fire while the transport is stopped — anything driven by it needs a time-based fallback.
 
 ## Signal Flow
 ```
@@ -31,7 +32,8 @@ ss.autonomy (vocal track) ← peakamp~ (density) · average~ rms (dynamics) · s
   └─ semi-autonomous act transitions (forward-only 1→2→3→4, 8s cooldown)
 ss.recall (MIDI track) ← ss_segment · ss_autonomy (also its clock) · ss_act
   ├─ memory layers: classify() immediate/origin/recent/old, layer_available() by act + autonomy
-  ├─ MIDI chord → chroma → TIV → kdtree k=5 → conflict penalty → timbral re-rank → poly~ 8 voices
+  ├─ MIDI chord → chroma → TIV → kdtree k=5 → conflict penalty → timbral re-rank
+  ├─ beat sync: queue until `beat` (metro 4n @quantize 4n on Live's transport), 1.5s fallback → poly~ 8 voices
   ├─ timbral re-ranking: autonomy < 0.5 → prefer similar (罔两), > 0.5 → different (物化)
   ├─ proactive recall (acts 3–4, silence > 3s); associative jump at autonomy > 0.6 → TIV-most-distant
   └─ /ss/memory/* layer report every 500ms
@@ -86,6 +88,7 @@ Used for timbral re-ranking in recall: `desc_distance()` with perceptual weights
 - `/ss/memory/total <int>` — total segments
 - `/ss/memory/available <int>` — available for recall
 - `/ss/recall/assoc <from_id> <to_id> <tiv_distance>` — associative jump triggered
+- `/ss/recall/quantize <waited_ms>` — how long the recall waited for the beat (0 = sync off; 100ms resolution)
 
 ### Event log (for recording/ablation)
 - `/ss/log/recall <seg_id> <strategy> <voice> <autonomy> <pan> <dur_ms> <tension>`

@@ -22,6 +22,9 @@
             seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>
             onset_notify <count>      (on the ss_segment bus — ignored here)
             recall_result <id>        (from fluid.kdtree~ query result)
+            beat                      (from metro 4n @quantize 4n — Live transport beat)
+            set_beat_sync <0|1>       (default 1: playback waits for the next beat)
+            set_beat_timeout <ms>     (play anyway if no beat arrives; default 1500)
             set_samplerate <sr>
 
     Outlets:
@@ -477,13 +480,63 @@ function recall_result() {
     trigger_playback(best_id);
 }
 
-// ── playback trigger ───────────────────────────────────────────
-//    outlet 1 sends messages directly to Max routing:
-//      "jump <ms>"         → line~ jumps to start position
-//      "ramp <ms> <ms>"    → line~ ramps to end position over duration
-//      "gain <0.-1.>"      → *~ right inlet sets gain
+// ── beat synchronization ──────────────────────────────────────
+// Recalls are queued and released on the next `beat` from Live's
+// transport. If the transport is stopped no beat ever comes, so a
+// timeout releases the queue anyway — the ghost must never go silent
+// because the performer did not press play.
+
+var beat_sync        = true;
+var BEAT_TIMEOUT_MS  = 1500;
+var pending          = [];      // [{ id, requested_ms }]
+var beat_timeout     = null;    // Task
 
 function trigger_playback(seg_id) {
+    if (!beat_sync) {
+        play_now(seg_id, 0);
+        return;
+    }
+    pending.push({ id: seg_id, requested_ms: elapsed_ms });
+    if (beat_timeout === null) {
+        beat_timeout = new Task(flush_pending);
+        beat_timeout.schedule(BEAT_TIMEOUT_MS);
+    }
+}
+
+function beat() {
+    flush_pending();
+}
+
+function flush_pending() {
+    if (beat_timeout !== null) {
+        beat_timeout.cancel();
+        beat_timeout = null;
+    }
+    var q = pending;
+    pending = [];
+    for (var i = 0; i < q.length; i++) {
+        play_now(q[i].id, elapsed_ms - q[i].requested_ms);
+    }
+}
+
+function set_beat_sync(v) {
+    beat_sync = v > 0;
+    if (!beat_sync) flush_pending();
+    post("ss.recall: beat sync " + (beat_sync ? "on" : "off") + "\n");
+}
+
+function set_beat_timeout(ms) {
+    BEAT_TIMEOUT_MS = Math.max(0, ms);
+}
+
+// ── playback ───────────────────────────────────────────────────
+//    outlet 1 → poly~ ss_voice:
+//      "target <n>"        → address voice n
+//      "gainL/gainR <f>"   → per-voice stereo gains
+//      "jump <ms>"         → line~ jumps to start position
+//      "ramp <ms> <ms>"    → line~ ramps to end position over duration
+
+function play_now(seg_id, waited_ms) {
     var seg = segments[seg_id];
     if (!seg) {
         post("ss.recall: segment not found: " + seg_id + "\n");
@@ -528,6 +581,7 @@ function trigger_playback(seg_id) {
     var tension = compute_tension(seg_id);
     outlet(2, "/ss/recall", seg_id, seg.timestamp_ms, autonomy_level, pan);
     outlet(2, "/ss/recall/tension", tension);
+    outlet(2, "/ss/recall/quantize", waited_ms);
     outlet(2, "/ss/log/recall", seg_id, STRATEGY, voice_idx + 1, autonomy_level, pan, dur_ms, tension);
 
     var t = new Task(make_releaser(voice_idx));
@@ -666,6 +720,8 @@ function clear() {
     last_query_tiv = null;
     last_chord_ms = 0;
     last_proactive_ms = 0;
+    pending = [];
+    if (beat_timeout !== null) { beat_timeout.cancel(); beat_timeout = null; }
     post("ss.recall: cleared\n");
 }
 
