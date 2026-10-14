@@ -9,9 +9,16 @@
     Inlets:
         0 — messages:
             act <1-4>               set current act
-            density <0.-1.>         vocal density (from amplitude follower)
-            dynamics <0.-1.>        current loudness (from RMS follower, optional)
+            density <0.-1.>         vocal density (from peakamp~)
+            dynamics <float>        raw RMS (from average~ rms → snapshot~);
+                                    normalized internally against a slowly
+                                    decaying running peak, so mic gain does
+                                    not matter
+            onset_notify <count>    new segment (from ss.listener via ss_segment)
             tick                    compute and output (called by metro)
+            set_auto_act <0|1>      toggle semi-autonomous act transitions
+            set_threshold <act_name> <param> <val>
+            set_weight <density|silence|dynamics> <val>
 
     Outlets:
         0 — autonomy <0.-1.>       the computed autonomy value
@@ -120,8 +127,18 @@ function density(v) {
     }
 }
 
+var dyn_peak = 0.0;
+var DYN_PEAK_DECAY = 0.998;   // per snapshot (~100ms): ~1% drop/s, so "loud" is relative to this performance
+var DYN_FLOOR = 0.0005;        // below this RMS treat as no signal → neutral 0.5
+
 function dynamics(v) {
-    dynamics_level = Math.max(0, Math.min(1, v));
+    v = Math.max(0, v);
+    dyn_peak = Math.max(v, dyn_peak * DYN_PEAK_DECAY);
+    if (dyn_peak < DYN_FLOOR) {
+        dynamics_level = 0.5;
+        return;
+    }
+    dynamics_level = Math.max(0, Math.min(1, v / dyn_peak));
 }
 
 // ── compute (called each tick from metro, e.g., every 100ms) ──
@@ -220,6 +237,7 @@ function loadbang() {
     onset_count = 0;
     onset_times = [];
     last_act_change_ms = 0;
+    dyn_peak = 0.0;
     act(1);
     tick();
     post("ss.autonomy: ready (auto_act=" + (auto_act_enabled ? "on" : "off") + ")\n");

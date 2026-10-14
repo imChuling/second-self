@@ -25,13 +25,13 @@ ss.listener (analyze vocal) → ss_segment / ss_descriptors / ss_tree (shared)
 ss.autonomy (amplitude + onset density → 4-act state machine)
   ├─ ss_autonomy (float) + ss_act (int)
   └─ semi-autonomous act transitions (forward-only 1→2→3→4, 8s cooldown)
-ss.memory (segment aging/eviction + TIV topology graph)
-  ├─ layer classification
-  └─ associative jumps: graph edges sorted by TIV distance (most distant first)
+ss.memory (segment aging/eviction) → layer classification
 ss.recall (MIDI chord → chroma → kdtree → timbral re-rank → poly~ 8 voices)
   ├─ timbral re-ranking: autonomy < 0.5 → prefer similar (罔两), > 0.5 → different (物化)
-  ├─ associative jumps: autonomy > 0.6 → follow topology to distant segments
+  ├─ associative jumps: autonomy > 0.6 → proactive recall picks the TIV-most-distant available segment
   └─ recall receives: ss_segment, ss_autonomy, ss_act — filters by availability
+ss_segment is a shared bus: every device that receives it needs a handler (or no-op) for
+  segment / onset_notify / seg_chroma / seg_desc, otherwise Max logs "no function" errors.
 All devices → OSC 127.0.0.1:9000 → osc_logger.py (event log only)
 ```
 
@@ -43,7 +43,7 @@ All devices → OSC 127.0.0.1:9000 → osc_logger.py (event log only)
 | Recent | age 5-60s | always |
 | Old | age > 60s | autonomy > 0.4 |
 
-At autonomy > 0.6, recall can bypass kdtree results and follow the memory topology graph (associative jump) to the most harmonically distant available segment.
+At autonomy > 0.6, proactive recall (ghost-initiated, Acts 3–4, silence > 3s) bypasses the kdtree and jumps to the most harmonically distant available segment (associative jump, logged as `/ss/recall/assoc`).
 
 ## Semi-Autonomous Act Transitions
 Forward-only (1→2→3→4), 8s cooldown between transitions. Toggleable via `set_auto_act 0/1`.
@@ -51,7 +51,7 @@ Forward-only (1→2→3→4), 8s cooldown between transitions. Toggleable via `s
 | Transition | Condition |
 |------------|-----------|
 | 1→2 | onset_count >= 6 AND elapsed >= 15s |
-| 2→3 | density > 0.45 AND dynamics > 0.55 AND elapsed >= 45s |
+| 2→3 | density > 0.45 AND dynamics > 0.55 AND elapsed >= 45s (dynamics = RMS / running peak, so it is relative to this performance's loudest moment) |
 | 3→4 | silence_ratio > 0.35 OR density < 0.2, AND elapsed >= 90s |
 
 Thresholds tunable at runtime via `set_threshold <act_name> <param> <val>` (e.g., `set_threshold to_2 min_onsets 8`).
@@ -78,7 +78,7 @@ Used for timbral re-ranking in recall: `desc_distance()` with perceptual weights
 - `/ss/memory/layers <origin> <recent> <immediate>` — layer counts
 - `/ss/memory/total <int>` — total segments
 - `/ss/memory/available <int>` — available for recall
-- `/ss/memory/assoc <from_id> <to_id> <distance>` — associative jump triggered
+- `/ss/recall/assoc <from_id> <to_id> <tiv_distance>` — associative jump triggered
 
 ### Event log (for recording/ablation)
 - `/ss/log/recall <seg_id> <strategy> <voice> <autonomy> <pan> <dur_ms> <tension>`

@@ -9,8 +9,11 @@
 
     Outlets:
         0 — to fluid.buf.chroma~: startframe, numframes, bang
-        1 — segment info: segment <id> <start> <length> <timestamp_ms>,
+        1 — segment info (→ send ss_segment, shared bus):
+                          segment <id> <start> <length> <timestamp_ms>
+                          onset_notify <count>
                           seg_chroma <id> <c0..c11>
+                          seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>
         2 — to fluid.dataset~: addpoint <id> (after writing mean to _mean_temp buffer)
         3 — to send/OSC: various status messages
 */
@@ -130,6 +133,7 @@ function onset(sync_pos) {
 
     // notify other devices (outlet 1)
     outlet(1, "segment", current_id, seg_start, seg_length, ts_ms);
+    outlet(1, "onset_notify", seg_count);
 
     outlet(3, "/ss/onset", current_id, seg_count, ts_ms);
     outlet(3, "/ss/log/onset", current_id, seg_start, seg_length, ts_ms, seg_count);

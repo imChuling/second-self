@@ -14,6 +14,8 @@
             act <1-4>                 (from ss.autonomy, for availability filtering)
             segment <id> <start> <len> <ts>  (from ss.listener)
             seg_chroma <id> <c0..c11>         (from ss.listener, raw chroma)
+            seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>
+            onset_notify <count>      (on the ss_segment bus — ignored here)
             recall_result <id>        (from fluid.kdtree~ query result)
             set_samplerate <sr>
 
@@ -102,6 +104,8 @@ function seg_chroma() {
     seg_chromas[id] = chroma;
 }
 
+function onset_notify() {}
+
 function seg_desc() {
     var args = arrayfromargs(arguments);
     if (args.length < 7) return;
@@ -165,11 +169,12 @@ function attempt_proactive() {
     last_proactive_ms = elapsed_ms;
 
     // at high autonomy with a recent recall, try associative jump
-    // (follow the memory topology to a distant segment — 物化)
+    // to the harmonically most distant available segment — 物化
     if (autonomy_level > 0.6 && last_recalled_id !== null) {
         var jump_target = find_associative_target(last_recalled_id);
         if (jump_target !== null) {
             outlet(3, "strategy", "Associative");
+            outlet(2, "/ss/recall/assoc", last_recalled_id, jump_target, last_assoc_dist);
             trigger_playback(jump_target);
             return;
         }
@@ -186,10 +191,12 @@ function attempt_proactive() {
     }
 }
 
-// ── associative recall (topology jumps) ───────────────────────
-// Uses seg_chromas to compute TIV distances inline (the topology
-// graph lives in memory, but recall needs its own lookup for
-// segments it knows about).
+// ── associative recall ────────────────────────────────────────
+// Exhaustive TIV-distance scan over the available pool. At the
+// corpus sizes of a 3–5 minute piece (a few hundred segments) this
+// runs well under a millisecond, so no precomputed graph is kept.
+
+var last_assoc_dist = -1;
 
 function find_associative_target(from_id) {
     var from_chroma = seg_chromas[from_id];
@@ -216,6 +223,7 @@ function find_associative_target(from_id) {
             best_id = pool[i];
         }
     }
+    last_assoc_dist = best_dist;
     return best_id;
 }
 

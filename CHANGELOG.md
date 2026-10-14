@@ -5,6 +5,34 @@ Each entry records **what changed**, **why**, and **where** it came from.
 
 ---
 
+## 2026-10-14 — Wiring Fixes: Act Transitions Can Now Fire; Dead Topology Removed
+
+**Source**: Strict audit found the semi-autonomous act transitions could never trigger and memory's topology graph was never consumed.
+
+### onset_notify now has a sender and a receiver
+- **Files**: `m4l/ss_listener_logic.js` (`onset()`), `m4l/ss.autonomy.maxpat` (obj-24..26)
+- **What**: Listener emits `onset_notify <count>` on outlet 1 (the `ss_segment` bus). Autonomy patch adds `receive ss_segment → route onset_notify → prepend onset_notify → js`.
+- **Why**: `onset_count` stayed at 0 forever, so the 1→2 transition (`min_onsets: 6`) was unreachable.
+- **Side effect**: `ss_segment` now carries a message memory and recall don't use. Both got empty `onset_notify()` handlers (same pattern as the earlier empty `seg_chroma()` in memory).
+
+### dynamics now has a signal source, normalized in JS
+- **Files**: `m4l/ss.autonomy.maxpat` (obj-21..23), `m4l/ss_autonomy_logic.js` (`dynamics()`)
+- **What**: `plugin~ → average~ 4410 rms → snapshot~ 100 → prepend dynamics → js`. JS keeps a slowly decaying running peak (`DYN_PEAK_DECAY = 0.998` per 100ms snapshot) and sets `dynamics_level = rms / peak`.
+- **Why**: `dynamics_level` was stuck at 0.5, so 2→3 (`dynamics_above: 0.55`) and therefore 3→4 were unreachable. Raw RMS depends on mic gain; dividing by the running peak makes the threshold mean "near the loudest you've sung tonight" regardless of input level. Below `DYN_FLOOR` (no signal) it falls back to neutral 0.5.
+- **Still untested**: the 0.998 decay and the 0.55 threshold are first guesses; tune against a rehearsal log.
+
+### Memory topology graph deleted
+- **File**: `m4l/ss_memory_logic.js` (−120 LOC)
+- **What**: Removed `seg_tivs`, `topo_edges`, `rebuild_edges_for()`, `insert_edge()`, `get_associative_jump()`, `is_seg_available()`, and the duplicated `chroma_to_tiv()`/`tiv_distance()`. `seg_chroma()`/`seg_desc()` remain as no-ops.
+- **Why**: Nothing ever sent `get_associative_jump` to memory, and recall's `find_associative_target()` already does an exhaustive TIV scan over the available pool — at a few hundred segments that is sub-millisecond, so a cross-device graph lookup would add latency for no gain. A computed-but-unread graph is worse than no graph: it misleads readers (and the earlier changelog entry below) into thinking it drives behavior. `chroma_to_tiv` is back to two copies (listener, recall).
+- **Correction to the entry below**: "recall follows topology edges" was never true; recall scans. Documentation now says so.
+
+### Associative jumps are now logged
+- **File**: `m4l/ss_recall_logic.js` (`attempt_proactive()`, `find_associative_target()`)
+- **What**: `/ss/recall/assoc <from_id> <to_id> <tiv_distance>` emitted when a jump fires. Replaces the never-emitted `/ss/memory/assoc`.
+
+---
+
 ## 2026-10-14 — Scope Cut: TouchDesigner → Jitter, "Mixed Reality" Removed
 
 **Source**: Strict project audit for portfolio positioning. `td/` contained only a 48-line commented-out Python stub; no `.toe` ever existed. The project called itself "mixed-reality" with zero visual implementation.

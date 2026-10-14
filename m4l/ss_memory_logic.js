@@ -1,30 +1,24 @@
 /*
     ss_memory_logic.js — Second Self Memory Manager
 
-    Three-layer buffer organization with topology graph:
+    Three-layer buffer organization:
         Origin:    first 30s of performance (fixed, never evicted)
         Recent:    5-60s ago (active working memory)
         Immediate: 0-5s ago (too fresh for harmony recall, used for mirror/echo)
-
-    Memory topology: a TIV distance graph between segments enables
-    "associative jumps" — at high autonomy, recall can follow graph
-    edges to harmonically distant segments, creating genuine
-    anti-looper behavior (cf. 物化, wuhua — transformation).
 
     Lives inside ss.memory.maxpat as [js ss_memory_logic.js].
 
     Inlets:
         0 — messages:
             segment <id> <start> <length> <timestamp_ms>   (from ss.listener)
-            seg_chroma <id> <c0..c11>                        (from ss.listener)
-            seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur>
             act <1-4>                                        (from ss.autonomy)
             autonomy <0.-1.>                                 (from ss.autonomy)
             tick                                             (periodic update)
+            seg_chroma / seg_desc / onset_notify             (shared ss_segment bus — ignored here)
 
     Outlets:
-        0 — available_ids, associative: assoc <from_id> <to_id> <distance>
-        1 — layer_counts: origin <n> recent <n> immediate <n>
+        0 — available <n>
+        1 — layers <origin> <recent> <immediate> <old>
         2 — to OSC: /ss/memory/*
 */
 
@@ -48,20 +42,6 @@ var current_act   = 1;
 var autonomy_level = 0.0;
 var first_seg_ts  = -1;    // timestamp of first segment (for clock sync)
 
-// ── topology graph ────────────────────────────────────────────
-// TIV-based distance graph for associative jumps.
-// seg_tivs[id] = [12 TIV values] for computing pairwise distances.
-// topo_edges[id] = [{ target, distance }] sorted by distance descending.
-// At high autonomy, recall requests an "associative jump" from a
-// given segment to its most distant available neighbor.
-
-var seg_tivs   = {};       // { id: [12 floats] }
-var seg_descs  = {};       // { id: { rms, zcr, crest, entropy, flux, dur_ms } }
-var topo_edges = {};       // { id: [{ target, distance }] }
-var TOPO_MAX_EDGES = 8;    // keep top-N most distant neighbors per segment
-var TWO_PI_OVER_12 = 2 * Math.PI / 12;
-var TIV_WEIGHTS = [3, 8, 11.5, 15, 14.5, 7.5];
-
 // ── segment registration ──────────────────────────────────────
 
 function segment(id, start, length, ts_ms) {
@@ -77,6 +57,12 @@ function segment(id, start, length, ts_ms) {
         layer:        "immediate"
     });
 }
+
+// The ss_segment bus also carries these; memory does not use them.
+// Empty handlers keep Max from logging "no function" errors.
+function seg_chroma()   {}
+function seg_desc()     {}
+function onset_notify() {}
 
 // ── periodic update ────────────────────────────────────────────
 
@@ -147,133 +133,6 @@ function evict_oldest_recent(n) {
     all_segments = kept;
 }
 
-// ── chroma / descriptor receivers ─────────────────────────────
-
-function chroma_to_tiv(chroma) {
-    var total = 0;
-    var i, k, n;
-    for (i = 0; i < 12; i++) total += chroma[i];
-    if (total <= 0) {
-        var zeros = [];
-        for (i = 0; i < 12; i++) zeros.push(0);
-        return zeros;
-    }
-    var norm = [];
-    for (i = 0; i < 12; i++) norm.push(chroma[i] / total);
-    var tiv = [];
-    for (k = 1; k <= 6; k++) {
-        var re = 0;
-        var im = 0;
-        for (n = 0; n < 12; n++) {
-            var angle = TWO_PI_OVER_12 * k * n;
-            re += norm[n] * Math.cos(angle);
-            im -= norm[n] * Math.sin(angle);
-        }
-        var w = TIV_WEIGHTS[k - 1];
-        tiv.push(re * w);
-        tiv.push(im * w);
-    }
-    return tiv;
-}
-
-function tiv_distance(a, b) {
-    var dist = 0;
-    for (var i = 0; i < 12; i++) {
-        var d = a[i] - b[i];
-        dist += d * d;
-    }
-    return Math.sqrt(dist);
-}
-
-function seg_chroma() {
-    var args = arrayfromargs(arguments);
-    if (args.length < 13) return;
-    var id = args[0];
-    var chroma = [];
-    for (var i = 1; i <= 12; i++) chroma.push(args[i]);
-    var tiv = chroma_to_tiv(chroma);
-    seg_tivs[id] = tiv;
-    rebuild_edges_for(id);
-}
-
-function seg_desc() {
-    var args = arrayfromargs(arguments);
-    if (args.length < 7) return;
-    seg_descs[args[0]] = {
-        rms:     args[1],
-        zcr:     args[2],
-        crest:   args[3],
-        entropy: args[4],
-        flux:    args[5],
-        dur_ms:  args[6]
-    };
-}
-
-// ── topology graph maintenance ────────────────────────────────
-
-function rebuild_edges_for(new_id) {
-    var new_tiv = seg_tivs[new_id];
-    if (!new_tiv) return;
-
-    topo_edges[new_id] = [];
-    for (var i = 0; i < all_segments.length; i++) {
-        var other_id = all_segments[i].id;
-        if (other_id === new_id) continue;
-        var other_tiv = seg_tivs[other_id];
-        if (!other_tiv) continue;
-
-        var dist = tiv_distance(new_tiv, other_tiv);
-
-        insert_edge(new_id, other_id, dist);
-        insert_edge(other_id, new_id, dist);
-    }
-}
-
-function insert_edge(from_id, to_id, dist) {
-    if (!topo_edges[from_id]) topo_edges[from_id] = [];
-    var edges = topo_edges[from_id];
-
-    // sorted by distance descending (most distant first for associative jumps)
-    var inserted = false;
-    for (var i = 0; i < edges.length; i++) {
-        if (dist > edges[i].distance) {
-            edges.splice(i, 0, { target: to_id, distance: dist });
-            inserted = true;
-            break;
-        }
-    }
-    if (!inserted) edges.push({ target: to_id, distance: dist });
-    if (edges.length > TOPO_MAX_EDGES) edges.length = TOPO_MAX_EDGES;
-}
-
-function get_associative_jump(from_id) {
-    var edges = topo_edges[from_id];
-    if (!edges || edges.length === 0) return null;
-
-    // find the most distant AVAILABLE segment
-    for (var i = 0; i < edges.length; i++) {
-        if (is_seg_available(edges[i].target)) {
-            outlet(0, "assoc", from_id, edges[i].target, edges[i].distance);
-            outlet(2, "/ss/memory/assoc", from_id, edges[i].target, edges[i].distance);
-            return edges[i].target;
-        }
-    }
-    return null;
-}
-
-function is_seg_available(seg_id) {
-    for (var i = 0; i < all_segments.length; i++) {
-        if (all_segments[i].id !== seg_id) continue;
-        var seg = all_segments[i];
-        var age = elapsed_ms - seg.timestamp_ms;
-        if (age < IMMEDIATE_WINDOW_MS) return current_act <= 2;
-        if (seg.timestamp_ms <= ORIGIN_DURATION_MS) return current_act >= 2;
-        if (age < RECENT_MAX_AGE_MS) return true;
-        return autonomy_level > 0.4;
-    }
-    return false;
-}
-
 // ── utilities ──────────────────────────────────────────────────
 
 function clear() {
@@ -282,9 +141,6 @@ function clear() {
     first_seg_ts  = -1;
     current_act   = 1;
     autonomy_level = 0.0;
-    seg_tivs   = {};
-    seg_descs  = {};
-    topo_edges = {};
     post("ss.memory: cleared\n");
 }
 

@@ -257,12 +257,78 @@
 			{
 				"box": {
 					"maxclass": "comment",
-					"text": "peakamp~ → density() handles silence tracking and dynamics internally",
+					"text": "peakamp~ → density (silence tracked in JS) · average~ rms → dynamics (normalized in JS) · ss_segment → onset_notify",
 					"id": "obj-20",
 					"numinlets": 1,
 					"numoutlets": 0,
-					"patching_rect": [ 130.0, 142.0, 380.0, 20.0 ],
+					"patching_rect": [ 30.0, 168.0, 640.0, 20.0 ],
 					"textcolor": [ 0.5, 0.5, 0.5, 1.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "average~ 4410 rms",
+					"id": "obj-21",
+					"numinlets": 2,
+					"numoutlets": 1,
+					"outlettype": [ "signal" ],
+					"patching_rect": [ 160.0, 60.0, 115.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "snapshot~ 100",
+					"id": "obj-22",
+					"numinlets": 2,
+					"numoutlets": 1,
+					"outlettype": [ "float" ],
+					"patching_rect": [ 160.0, 100.0, 90.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "prepend dynamics",
+					"id": "obj-23",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"outlettype": [ "" ],
+					"patching_rect": [ 160.0, 140.0, 105.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "receive ss_segment",
+					"id": "obj-24",
+					"numinlets": 0,
+					"numoutlets": 1,
+					"outlettype": [ "" ],
+					"patching_rect": [ 560.0, 60.0, 115.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "route onset_notify",
+					"id": "obj-25",
+					"numinlets": 2,
+					"numoutlets": 2,
+					"outlettype": [ "", "" ],
+					"patching_rect": [ 560.0, 100.0, 110.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "prepend onset_notify",
+					"id": "obj-26",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"outlettype": [ "" ],
+					"patching_rect": [ 560.0, 140.0, 125.0, 22.0 ]
 				}
 			}
 		],
@@ -354,6 +420,48 @@
 			{
 				"patchline": {
 					"source": [ "obj-19", 0 ],
+					"destination": [ "obj-10", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-3", 0 ],
+					"destination": [ "obj-21", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-21", 0 ],
+					"destination": [ "obj-22", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-22", 0 ],
+					"destination": [ "obj-23", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-23", 0 ],
+					"destination": [ "obj-10", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-24", 0 ],
+					"destination": [ "obj-25", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-25", 0 ],
+					"destination": [ "obj-26", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-26", 0 ],
 					"destination": [ "obj-10", 0 ]
 				}
 			}
