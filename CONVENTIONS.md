@@ -19,6 +19,9 @@ A live performance: singer + a "ghost" assembled during the song from their own 
 - FluCoMa API: `addpoint <id> <buffer_name>`, `knearest <buffer_name> <k>`, `fit <dataset_name>`.
 - Buffer channels are 1-indexed in `peek()`/`poke()`, frames are 0-indexed.
 - Named FluCoMa objects (fluid.dataset~, fluid.kdtree~) are shared across M4L devices in the same Live Set.
+- Live 12 bundles Max 8.6.0 (checked 2026-10-14), so no `v8`/`require`.
+- Max `js` has **no sample-rate global**. Patches send `set_samplerate` from `[live.thisdevice] → [adstatus sr] → [prepend set_samplerate]`; never reference `samplerate` in a logic file. `test/max_stub.js` deliberately leaves it undefined so such a reference fails the tests.
+- Wiring facts that bit us: `record~` starts/stops from an int in its **left** inlet (the right two inlets are start/end points); `fluid.onsetslice~` outlet 0 is the impulse signal, outlet 1 is the attribute-dump outlet — go through `edge~` to get a bang.
 - Max 8 `js` has no `require`/`include`. `chroma_to_tiv()` is therefore duplicated in listener and recall; `test/listener.test.js` asserts the two agree. Do not add a third copy — put shared logic in recall.
 - The logic files are testable because every Max global they touch is stubbed in `test/max_stub.js`. If you use a new Max API in a logic file, add it to the stub.
 - Note-value `metro` (e.g. `metro 4n @quantize 4n`) follows Live's transport inside M4L and does not fire while the transport is stopped — anything driven by it needs a time-based fallback.
@@ -91,7 +94,7 @@ Used for timbral re-ranking in recall: `desc_distance()` with perceptual weights
 - `/ss/recall/quantize <waited_ms>` — how long the recall waited for the beat (0 = sync off; 100ms resolution)
 
 ### Event log (for recording/ablation)
-- `/ss/log/recall <seg_id> <strategy> <voice> <autonomy> <pan> <dur_ms> <tension>`
+- `/ss/log/recall <seg_id> <strategy> <voice> <autonomy> <pan> <dur_ms> <tension> <source>` — source ∈ chord | proactive | assoc
 - `/ss/log/act <prev_act> <new_act> <name> <autonomy>`
 - `/ss/log/autonomy <autonomy> <act> <vocal_density> <silence_ms> <dynamics>`
 - `/ss/log/onset <seg_id> <start_samp> <length_samp> <timestamp_ms> <count>`

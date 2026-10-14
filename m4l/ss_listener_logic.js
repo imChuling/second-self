@@ -70,7 +70,8 @@ function chroma_to_tiv(chroma) {
 }
 
 function loadbang() {
-    sr = samplerate || 44100;
+    // Max js has no sample-rate global; the patch sends set_samplerate
+    // from [adstatus sr] right after this.
     recalc();
     mean_buf = new Buffer("_mean_temp");
     mean_buf.send("sizeinsamps", 12);

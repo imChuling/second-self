@@ -222,7 +222,7 @@
 			{
 				"box": {
 					"maxclass": "newobj",
-					"text": "fluid.bufchroma~ @source ss_corpus @features _chroma_temp @numchroma 12",
+					"text": "fluid.bufchroma~ @source ss_corpus @features _chroma_temp @numchroma 12 @blocking 1",
 					"id": "obj-17",
 					"numinlets": 1,
 					"numoutlets": 1,
@@ -350,6 +350,40 @@
 					"textcolor": [ 0.5, 0.5, 0.5, 1.0 ]
 				}
 			}
+			,
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "edge~",
+					"id": "obj-30",
+					"numinlets": 1,
+					"numoutlets": 2,
+					"outlettype": [ "bang", "bang" ],
+					"patching_rect": [ 200.0, 150.0, 45.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "adstatus sr",
+					"id": "obj-31",
+					"numinlets": 1,
+					"numoutlets": 2,
+					"outlettype": [ "", "" ],
+					"patching_rect": [ 500.0, 45.0, 75.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "prepend set_samplerate",
+					"id": "obj-32",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"outlettype": [ "" ],
+					"patching_rect": [ 500.0, 75.0, 140.0, 22.0 ]
+				}
+			}
 		],
 		"lines": [
 			{
@@ -373,7 +407,7 @@
 			{
 				"patchline": {
 					"source": [ "obj-7", 0 ],
-					"destination": [ "obj-12", 1 ]
+					"destination": [ "obj-12", 0 ]
 				}
 			},
 			{
@@ -414,7 +448,13 @@
 			},
 			{
 				"patchline": {
-					"source": [ "obj-13", 1 ],
+					"source": [ "obj-13", 0 ],
+					"destination": [ "obj-30", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-30", 0 ],
 					"destination": [ "obj-14", 0 ]
 				}
 			},
@@ -488,6 +528,24 @@
 				"patchline": {
 					"source": [ "obj-23", 0 ],
 					"destination": [ "obj-25", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-2", 0 ],
+					"destination": [ "obj-31", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-31", 0 ],
+					"destination": [ "obj-32", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-32", 0 ],
+					"destination": [ "obj-16", 0 ]
 				}
 			}
 		],

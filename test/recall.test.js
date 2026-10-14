@@ -150,6 +150,55 @@ test("recall_result: at low autonomy a semitone clash loses to a consonant lower
     assert.equal(r.last_recalled_id, "g");
 });
 
+test("note: a note-off inside the chord window does not cancel the query", () => {
+    const r = fresh();
+    addSeg(r, "a", 0); addSeg(r, "b", 1000);
+    tick(r, 100, 0.1);
+    r.act(3);
+    r.note(60, 100); r.note(64, 100);
+    r.note(64, 0); r.note(60, 0);            // staccato: released within 60ms
+    r.__test.advance(60);
+    assert.ok(r.__test.last(0, "knearest"), "chord query was cancelled by note-off");
+    // the query must be the chord that was played, not the (empty) current hold
+    const q = Array.from(r.last_query_chroma);
+    assert.ok(q[0] > 0 && q[4] > 0, "query chroma lost the released notes");
+    assert.equal(r.last_query_chroma[7], 0);
+});
+
+test("recall_result: when no kdtree hit is available, fall back to a random available segment", () => {
+    const r = fresh();
+    addSeg(r, "old1", 0); addSeg(r, "old2", 1000);   // origin after 6s
+    addSeg(r, "fresh", 90000);                        // immediate at elapsed 9s
+    tick(r, 90, 0.1);
+    r.act(1);                                         // act 1: origin forbidden, immediate allowed
+    r.recall_result("old1", "old2");
+    assert.equal(r.last_recalled_id, "fresh");
+});
+
+test("recall_result: nothing available at all → nothing plays", () => {
+    const r = fresh();
+    addSeg(r, "a", 0); addSeg(r, "b", 1000);
+    tick(r, 100, 0.1);
+    r.act(1);                                         // both origin now, act 1
+    r.recall_result("a", "b");
+    assert.equal(r.__test.calls(1, "jump").length, 0);
+});
+
+test("voice release fades the voice to zero and logs the recall source", () => {
+    const r = fresh();
+    addSeg(r, "a", 0); addSeg(r, "b", 1000);
+    tick(r, 100, 0.1);
+    r.act(2);
+    r.trigger_playback("a");
+    assert.equal(r.__test.last(2, "/ss/log/recall").args[8], "chord");
+    r.__test.clearOut();
+    r.__test.advance(469);
+    assert.equal(r.__test.calls(1, "gainL").length, 0);
+    r.__test.advance(1);                              // 500ms segment − 30ms lead
+    assert.deepEqual(r.__test.calls(1, "gainL").map(c => c.args[1]), [0]);
+    assert.equal(r.voice_active[0], false);
+});
+
 test("recall_result: at high autonomy the clash is tolerated", () => {
     const r = fresh();
     addSeg(r, "cs", 0, [1]);

@@ -7,8 +7,9 @@ const SR = 44100;
 const BUF_SAMPS = 300 * SR;
 
 function fresh() {
-    const l = load("ss_listener_logic.js", { samplerate: SR });
+    const l = load("ss_listener_logic.js");
     l.loadbang();
+    l.set_samplerate(SR);                    // the patch sends this from [adstatus sr]
     l.start();
     l.__test.clearOut();
     return l;

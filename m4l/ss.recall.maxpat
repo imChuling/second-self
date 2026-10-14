@@ -375,6 +375,28 @@
 					"presentation": 1,
 					"presentation_rect": [ 262.0, 12.0, 40.0, 20.0 ]
 				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "adstatus sr",
+					"id": "obj-47",
+					"numinlets": 1,
+					"numoutlets": 2,
+					"outlettype": [ "", "" ],
+					"patching_rect": [ 650.0, 45.0, 75.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "prepend set_samplerate",
+					"id": "obj-48",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"outlettype": [ "" ],
+					"patching_rect": [ 650.0, 75.0, 140.0, 22.0 ]
+				}
 			}
 		],
 		"lines": [
@@ -519,6 +541,24 @@
 			{
 				"patchline": {
 					"source": [ "obj-44", 0 ],
+					"destination": [ "obj-8", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-2", 0 ],
+					"destination": [ "obj-47", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-47", 0 ],
+					"destination": [ "obj-48", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-48", 0 ],
 					"destination": [ "obj-8", 0 ]
 				}
 			}

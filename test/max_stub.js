@@ -79,11 +79,12 @@ function makeSandbox(opts) {
         fire.forEach(function (t) { t.fn(); });
     }
 
+    // Deliberately only what Max 8's js actually provides. Max has no
+    // sample-rate global, so none is defined here — referencing one must fail.
     var sandbox = {
         Buffer: Buffer,
         Task: Task,
         Math: Math,
-        samplerate: opts.samplerate || 44100,
         outlet: function () {
             var args = Array.prototype.slice.call(arguments);
             out.push({ outlet: args[0], args: args.slice(1) });

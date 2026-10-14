@@ -147,7 +147,7 @@ SS/
 
 | Address | Args |
 |---------|------|
-| `/ss/log/recall` | seg_id strategy voice autonomy pan dur_ms tension |
+| `/ss/log/recall` | seg_id strategy voice autonomy pan dur_ms tension source (chord/proactive/assoc) |
 | `/ss/log/act` | prev_act new_act name autonomy |
 | `/ss/log/autonomy` | autonomy act vocal_density silence_ms dynamics |
 | `/ss/log/onset` | seg_id start_samp length_samp timestamp_ms count |

@@ -5,6 +5,42 @@ Each entry records **what changed**, **why**, and **where** it came from.
 
 ---
 
+## 2026-10-14 — Full-Implementation Audit: Three Patch-Level Show-Stoppers
+
+**Source**: Line-by-line review of every patch connection, the voice abstraction and the logger, checked against the Max 8 reference, the Max js reference and the FluCoMa help patch. The offline tests could not have caught any of these — they are wiring and runtime-environment errors.
+
+### 1. Recording never started
+- **File**: `m4l/ss.listener.maxpat` — REC toggle went to `record~` inlet 1.
+- **Fact** (Max reference): an int 1/0 starts/stops `record~` from the **left** inlet; the two rightmost inlets set the record start and end points in ms. Inlet 1 of a mono `record~` is the start point. Toggling REC set the start point to 1 ms and never recorded anything.
+- **Fix**: toggle → inlet 0.
+
+### 2. Onsets never fired
+- **File**: `m4l/ss.listener.maxpat` — `fluid.onsetslice~` outlet 1 → `snapshot~`.
+- **Fact** (FluCoMa help patch): `fluid.onsetslice~` has outlets `[signal, ""]`; outlet 0 is the impulse signal, outlet 1 only answers attribute queries (`getattr latency`). `snapshot~ 0` outputs only when banged, so no onset could ever reach `onset()`.
+- **Fix**: outlet 0 → `edge~` → `snapshot~` (bang on the rising edge of the impulse samples the `record~` sync position).
+
+### 3. `loadbang()` threw in both devices
+- **Files**: `m4l/ss_listener_logic.js`, `m4l/ss_recall_logic.js`, both device patches, `test/max_stub.js`.
+- **Fact** (Max js reference): there is no `samplerate` global. `sr = samplerate || 44100` is a ReferenceError, so `loadbang()` aborted before `recalc()` (listener: `buf_samps = MIN_SEG_SAMPS = 0`) and before `init_voices()` (recall: every playback on voice 1). The test stub defined `samplerate`, which is exactly why the tests passed — the stub was more generous than Max.
+- **Fix**: `[live.thisdevice] → [adstatus sr] → [prepend set_samplerate] → js` in listener and recall; `loadbang()` no longer references the global; the stub no longer defines it, so this class of error now fails the suite.
+
+### Also fixed
+- **Voice tail at full gain** (`ss_recall_logic.js` `make_releaser`): after a segment ended, `line~` held the end position and `play~` sat on the last sample at full gain until the voice was reused. The releaser now fires 30 ms before the end, sends `gainL 0 / gainR 0` (20 ms ramp in `ss_voice`) and frees the voice.
+- **Note-off cancelled the chord query** (`note()`): the 60 ms collection timer was cancelled on every note message, so a staccato chord released inside the window was never queried. Note-off now only updates `NOTE_HOLD`.
+- **Unavailable fallback** (`recall_result()`): if no kdtree hit was available it played `args[0]` anyway, violating the act gating. It now falls back to a random *available* segment, or stays silent.
+- **`fluid.bufchroma~ @blocking 1`**: makes `analysis_done` synchronous with the onset that triggered it, so `current_id` cannot be overwritten by a second onset before the first analysis returns.
+- **Logger** (`tools/osc_logger.py`): `/ss/log/descriptors` was never captured; `/ss/log/recall` header lacked `tension`; now also records `source` (chord/proactive/assoc), `/ss/recall/quantize` and `/ss/recall/assoc`. Previously the ablation CSV could not tell a chord-triggered recall from a proactive one.
+- 4 new tests (note-off, availability fallback ×2, release fade + source).
+
+### Verified correct (no change)
+- `ss_voice.maxpat`: `route jump ramp gainL gainR` → `line~` → `play~ ss_corpus`; `target n` is consumed by `poly~` and subsequent messages reach `in 1` of voice n; `out~ 1/2` summed by `poly~`.
+- Recall patch: `midiparse` outlet 0 → `prepend note`; kdtree query/result loop; `ss_segment`/`ss_autonomy`/`ss_act` receives; beat metro; sync toggle.
+- Autonomy patch: density, dynamics and onset_notify paths.
+- Listener: `startframe`/`numframes`/`bang` → `bufchroma~` → done bang → `analysis_done`; `addpoint` → `dataset~`; `rebuild` → `fit` → `kdtree~`.
+- Live 12 Suite on this machine bundles Max 8.6.0: no `v8`, so `chroma_to_tiv` stays duplicated.
+
+---
+
 ## 2026-10-14 — Beat-Synchronized Playback
 
 **Source**: The paper abstract and project brief claimed "beat-synchronized" recall; the code triggered playback immediately. Implemented rather than retracted.

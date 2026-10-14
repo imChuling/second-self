@@ -43,7 +43,8 @@ var sr = 44100;
 
 // ── chord state ────────────────────────────────────────────────
 
-var NOTE_HOLD   = {};          // { midi_pitch: true }
+var NOTE_HOLD   = {};          // { midi_pitch: true } — what is physically held now
+var pending_chord = null;      // snapshot of NOTE_HOLD at the last note-on
 var chord_timer = null;
 var CHORD_WINDOW_MS = 60;      // collect notes within this window
 
@@ -172,6 +173,7 @@ function compute_tension(seg_id) {
 }
 
 // ── proactive recall state ────────────────────────────────────
+var recall_source = "chord";   // chord | proactive | assoc — for /ss/log/recall
 var last_chord_ms = 0;
 var last_proactive_ms = 0;
 var PROACTIVE_SILENCE_MS = 3000;
@@ -187,6 +189,7 @@ function attempt_proactive() {
     if (autonomy_level > 0.6 && last_recalled_id !== null) {
         var jump_target = find_associative_target(last_recalled_id);
         if (jump_target !== null) {
+            recall_source = "assoc";
             outlet(3, "strategy", "Associative");
             outlet(2, "/ss/recall/assoc", last_recalled_id, jump_target, last_assoc_dist);
             trigger_playback(jump_target);
@@ -194,6 +197,7 @@ function attempt_proactive() {
         }
     }
 
+    recall_source = "proactive";
     if (last_query_tiv !== null) {
         if (!query_buf) query_buf = new Buffer("_query_chroma");
         for (var i = 0; i < 12; i++) {
@@ -284,8 +288,16 @@ function allocate_voice() {
     return idx;
 }
 
+// Fades the voice out just before the segment ends (the voice patch
+// ramps gains over 20ms) and frees it. Without this the voice would
+// sit at the last sample value at full gain until it is reused.
+var VOICE_FADE_LEAD_MS = 30;
+
 function make_releaser(idx) {
     return function() {
+        outlet(1, "target", idx + 1);
+        outlet(1, "gainL", 0);
+        outlet(1, "gainR", 0);
         voice_active[idx] = false;
         voice_tasks[idx] = null;
     };
@@ -318,43 +330,51 @@ function note(pitch, velocity) {
     if (velocity > 0) {
         NOTE_HOLD[pitch] = true;
     } else {
+        // a note-off neither cancels the pending query nor edits the
+        // snapshot: a staccato chord released inside the 60ms window
+        // must still be heard as the chord that was played
         delete NOTE_HOLD[pitch];
+        return;
     }
 
-    // reset chord collection timer
+    pending_chord = {};
+    for (var k in NOTE_HOLD) {
+        if (NOTE_HOLD.hasOwnProperty(k)) pending_chord[k] = true;
+    }
+
+    // each note-on restarts the collection window
     if (chord_timer !== null) {
         chord_timer.cancel();
     }
-
-    // only trigger query on note-on (with collection window)
-    if (velocity > 0) {
-        chord_timer = new Task(function() {
-            on_chord_ready();
-        });
-        chord_timer.schedule(CHORD_WINDOW_MS);
-    }
+    chord_timer = new Task(function() {
+        on_chord_ready();
+    });
+    chord_timer.schedule(CHORD_WINDOW_MS);
 }
 
 function on_chord_ready() {
+    var notes = pending_chord || NOTE_HOLD;
+    pending_chord = null;
     var count = 0;
-    for (var k in NOTE_HOLD) { if (NOTE_HOLD.hasOwnProperty(k)) count++; }
+    for (var k in notes) { if (notes.hasOwnProperty(k)) count++; }
     if (count === 0) return;
     if (seg_count < 2) return;
     last_chord_ms = elapsed_ms;
+    recall_source = "chord";
 
     if (STRATEGY === "r") {
         do_random_recall();
     } else if (STRATEGY === "a") {
         do_age_recall();
     } else {
-        do_harmony_recall();
+        do_harmony_recall(notes);
     }
 }
 
 // ── H strategy: harmony-aware kdtree query ─────────────────────
 
-function do_harmony_recall() {
-    var chroma = midi_to_chroma(NOTE_HOLD);
+function do_harmony_recall(notes) {
+    var chroma = midi_to_chroma(notes || NOTE_HOLD);
     last_query_chroma = chroma;
 
     var tiv = chroma_to_tiv(chroma);
@@ -447,13 +467,18 @@ function recall_result() {
         scored.push({ id: args[i], score: rank_score - alpha * conflict + timbral_score });
     }
 
-    // fallback: any available, then raw first
+    // fallback: an available candidate even if recently recalled;
+    // if none of the kdtree hits is available, pick from the available
+    // pool at random rather than break the availability rules
     if (scored.length === 0) {
         for (var i = 0; i < args.length; i++) {
             if (is_available(args[i])) { scored.push({ id: args[i], score: 0 }); break; }
         }
     }
-    if (scored.length === 0) scored.push({ id: args[0], score: 0 });
+    if (scored.length === 0) {
+        do_random_recall();
+        return;
+    }
 
     // sort by score descending
     scored.sort(function(a, b) { return b.score - a.score; });
@@ -582,10 +607,10 @@ function play_now(seg_id, waited_ms) {
     outlet(2, "/ss/recall", seg_id, seg.timestamp_ms, autonomy_level, pan);
     outlet(2, "/ss/recall/tension", tension);
     outlet(2, "/ss/recall/quantize", waited_ms);
-    outlet(2, "/ss/log/recall", seg_id, STRATEGY, voice_idx + 1, autonomy_level, pan, dur_ms, tension);
+    outlet(2, "/ss/log/recall", seg_id, STRATEGY, voice_idx + 1, autonomy_level, pan, dur_ms, tension, recall_source);
 
     var t = new Task(make_releaser(voice_idx));
-    t.schedule(dur_ms + 50);
+    t.schedule(Math.max(0, dur_ms - VOICE_FADE_LEAD_MS));
     voice_tasks[voice_idx] = t;
 }
 
@@ -711,6 +736,8 @@ function clear() {
     current_act = 1;
     init_voices();
     NOTE_HOLD = {};
+    pending_chord = null;
+    if (chord_timer !== null) { chord_timer.cancel(); chord_timer = null; }
     recent_recalls = [];
     last_recalled_id = null;
     last_recalled_desc = null;
@@ -720,13 +747,14 @@ function clear() {
     last_query_tiv = null;
     last_chord_ms = 0;
     last_proactive_ms = 0;
+    recall_source = "chord";
     pending = [];
     if (beat_timeout !== null) { beat_timeout.cancel(); beat_timeout = null; }
     post("ss.recall: cleared\n");
 }
 
 function loadbang() {
-    sr = samplerate || 44100;
+    // sample rate arrives via set_samplerate from [adstatus sr] in the patch
     init_voices();
     query_buf = new Buffer("_query_chroma");
     query_buf.send("sizeinsamps", 12);

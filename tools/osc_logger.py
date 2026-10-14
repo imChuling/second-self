@@ -26,16 +26,22 @@ LOG_ADDRESSES = [
     "/ss/log/autonomy",
     "/ss/log/onset",
     "/ss/log/analysis",
+    "/ss/log/descriptors",
     "/ss/log/memory",
+    "/ss/recall/quantize",
+    "/ss/recall/assoc",
 ]
 
 HEADERS = {
-    "/ss/log/recall":    ["timestamp", "seg_id", "strategy", "voice", "autonomy", "pan", "dur_ms"],
-    "/ss/log/act":       ["timestamp", "prev_act", "new_act", "name", "autonomy"],
-    "/ss/log/autonomy":  ["timestamp", "autonomy", "act", "vocal_density", "silence_ms", "dynamics"],
-    "/ss/log/onset":     ["timestamp", "seg_id", "start_samp", "length_samp", "timestamp_ms", "count"],
-    "/ss/log/analysis":  ["timestamp", "seg_id", "chroma_frames", "chroma_bins"],
-    "/ss/log/memory":    ["timestamp", "elapsed_ms", "act", "autonomy", "origin", "recent", "immediate", "available"],
+    "/ss/log/recall":      ["timestamp", "seg_id", "strategy", "voice", "autonomy", "pan", "dur_ms", "tension", "source"],
+    "/ss/log/act":         ["timestamp", "prev_act", "new_act", "name", "autonomy"],
+    "/ss/log/autonomy":    ["timestamp", "autonomy", "act", "vocal_density", "silence_ms", "dynamics"],
+    "/ss/log/onset":       ["timestamp", "seg_id", "start_samp", "length_samp", "timestamp_ms", "count"],
+    "/ss/log/analysis":    ["timestamp", "seg_id", "chroma_frames", "chroma_bins"],
+    "/ss/log/descriptors": ["timestamp", "seg_id", "rms", "zcr", "crest", "entropy", "flux", "dur_ms"],
+    "/ss/log/memory":      ["timestamp", "elapsed_ms", "act", "autonomy", "origin", "recent", "immediate", "available"],
+    "/ss/recall/quantize": ["timestamp", "waited_ms"],
+    "/ss/recall/assoc":    ["timestamp", "from_id", "to_id", "tiv_distance"],
 }
 
 
