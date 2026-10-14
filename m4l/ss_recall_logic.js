@@ -1,8 +1,13 @@
 /*
-    ss_recall_logic.js — Second Self Harmony-Aware Recall
+    ss_recall_logic.js — Second Self Harmony-Aware Recall + Memory Layers
 
     Core innovation: MIDI chord → chroma query → kdtree retrieval
     with R/A/H strategy switching.
+
+    Also owns the memory model: every segment is classified by age into
+    Immediate / Origin / Recent / Old, and availability for recall is
+    gated by act and autonomy (classify() / layer_available()). Layer
+    counts are reported every LAYER_REPORT_TICKS autonomy ticks.
 
     Lives inside ss.recall.maxpat as [js ss_recall_logic.js].
 
@@ -21,9 +26,10 @@
 
     Outlets:
         0 — to fluid.kdtree~: query messages
-        1 — playback: play <buffer_start> <length> <gain> <pan>
-        2 — to OSC: /ss/recall events
-        3 — status: strategy name, match info
+        1 — playback: target / gainL / gainR / jump / ramp (to poly~ ss_voice)
+        2 — to OSC: /ss/recall/*, /ss/memory/*, /ss/log/*
+        3 — status: strategy <name>, match <id> <n>,
+                    layers <origin> <recent> <immediate> <old>, available <n>
 */
 
 autowatch = 1;
@@ -45,10 +51,15 @@ var autonomy_level = 0.0;
 var current_act = 1;
 var elapsed_ms  = 0;
 
-// must match ss_memory_logic.js — if changed there, change here
-var ORIGIN_DURATION_MS   = 30000;
-var IMMEDIATE_WINDOW_MS  = 5000;
-var RECENT_MAX_AGE_MS    = 60000;
+// ── memory layers ──────────────────────────────────────────────
+// No eviction: ss.listener's record~ is non-looping, so after
+// BUFFER_MS (5 min) recording simply stops and no segment ever
+// points at overwritten audio.
+var ORIGIN_DURATION_MS   = 30000;   // segments recorded in the first 30s
+var IMMEDIATE_WINDOW_MS  = 5000;    // age < 5s
+var RECENT_MAX_AGE_MS    = 60000;   // age < 60s
+var LAYER_REPORT_TICKS   = 5;       // 5 × 100ms autonomy ticks = 500ms
+var layer_tick = 0;
 
 // ── anti-repetition (inspired by Concatenator's r-cutoff) ─────
 var RECENT_RECALL_SIZE = 4;
@@ -557,6 +568,12 @@ function autonomy(val) {
     autonomy_level = Math.max(0, Math.min(1, val));
     elapsed_ms += 100;
 
+    layer_tick++;
+    if (layer_tick >= LAYER_REPORT_TICKS) {
+        layer_tick = 0;
+        report_layers();
+    }
+
     if (current_act >= 3 && seg_count >= 2 && last_chord_ms > 0) {
         var silence = elapsed_ms - last_chord_ms;
         if (silence > PROACTIVE_SILENCE_MS) {
@@ -575,22 +592,47 @@ function act(n) {
     }
 }
 
-// ── segment availability (mirrors ss.memory classification) ────
+// ── memory layers: classification + availability ──────────────
+// Order matters: a segment from the first 30s is "immediate" while it
+// is fresh and only becomes "origin" after that — otherwise Act 1
+// (which needs immediate, forbids origin) would have nothing to play.
+
+function classify(seg) {
+    var age = elapsed_ms - seg.timestamp_ms;
+    if (age < IMMEDIATE_WINDOW_MS)                 return "immediate";
+    if (seg.timestamp_ms <= ORIGIN_DURATION_MS)    return "origin";
+    if (age < RECENT_MAX_AGE_MS)                   return "recent";
+    return "old";
+}
+
+function layer_available(layer) {
+    if (layer === "immediate") return current_act <= 2;
+    if (layer === "origin")    return current_act >= 2;
+    if (layer === "recent")    return true;
+    return autonomy_level > 0.4;   // old
+}
 
 function is_available(seg_id) {
     var seg = segments[seg_id];
     if (!seg) return false;
-    var age = elapsed_ms - seg.timestamp_ms;
+    return layer_available(classify(seg));
+}
 
-    if (age < IMMEDIATE_WINDOW_MS) {
-        return current_act <= 2;
-    } else if (seg.timestamp_ms <= ORIGIN_DURATION_MS) {
-        return current_act >= 2;
-    } else if (age < RECENT_MAX_AGE_MS) {
-        return true;
-    } else {
-        return autonomy_level > 0.4;
+function report_layers() {
+    var counts = { immediate: 0, origin: 0, recent: 0, old: 0 };
+    var available = 0;
+    for (var i = 0; i < seg_ids.length; i++) {
+        var layer = classify(segments[seg_ids[i]]);
+        counts[layer]++;
+        if (layer_available(layer)) available++;
     }
+    outlet(3, "layers", counts.origin, counts.recent, counts.immediate, counts.old);
+    outlet(3, "available", available);
+    outlet(2, "/ss/memory/layers", counts.origin, counts.recent, counts.immediate);
+    outlet(2, "/ss/memory/total", seg_ids.length);
+    outlet(2, "/ss/memory/available", available);
+    outlet(2, "/ss/log/memory", elapsed_ms, current_act, autonomy_level,
+           counts.origin, counts.recent, counts.immediate, available);
 }
 
 function get_available_ids() {
@@ -610,6 +652,7 @@ function clear() {
     seg_ids  = [];
     seg_count = 0;
     elapsed_ms = 0;
+    layer_tick = 0;
     first_seg_ts = -1;
     current_act = 1;
     init_voices();

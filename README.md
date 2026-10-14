@@ -2,153 +2,183 @@
 
 A live performance for a singer and a "ghost" assembled, during the song, from their own recorded voice and silhouette.
 
+Three Max for Live devices, no neural inference, no discrete GPU (M2 MacBook Air).
+
 ## Prerequisites
 
-- Ableton Live 12 (with Max for Live / Max 8.6.0+)
+- Ableton Live 12 (with Max for Live / Max 8.6+)
 - [FluCoMa toolkit](https://www.flucoma.org/download/) v1.0.9+ for Max (BSD-3, free)
-- Jitter (bundled with Max — visual layer, optional for audio-only testing)
 - Audio interface + mic
-- MIDI keyboard (for chord input to ss.recall)
-- Python 3 + `python-osc` (for event logging: `pip install python-osc`)
+- MIDI keyboard (chord input to ss.recall)
+- Python 3 + `python-osc` (event logging: `pip install python-osc`)
+- Node.js 18+ (only for running the offline tests)
+- Jitter (bundled with Max) — planned visual layer, see `docs/`
 
-## FluCoMa Installation
+### FluCoMa
 
 1. Download the FluCoMa Max package from https://www.flucoma.org/download/
-2. Unzip into `~/Documents/Max 8/Packages/` (or Max 9 equivalent)
+2. Unzip into `~/Documents/Max 8/Packages/`
 3. Restart Max/Ableton — verify by creating a `fluid.onsetslice~` object in a blank patcher
 
-## Project Setup
+## Devices
 
-### 1. Create Ableton Live Set
+| Device | M4L type | Track | Purpose |
+|--------|----------|-------|---------|
+| `ss.listener` | Audio Effect | vocal audio track | records into `ss_corpus`, detects onsets, extracts chroma + timbral descriptors, builds the kdtree |
+| `ss.autonomy` | Audio Effect | same vocal track, after ss.listener | amplitude → autonomy level; four-act state machine with semi-autonomous transitions |
+| `ss.recall` | **Instrument** | MIDI track (keyboard input) | MIDI chord → TIV query → kdtree → timbral re-rank → 8-voice stereo playback; owns the memory-layer model |
 
-Create a new Live Set and save it into this project folder.
+`ss_voice.maxpat` is the `poly~` voice abstraction used by ss.recall, not a device. Naming: `ss.<name>.maxpat` = device, `ss_<name>.maxpat` = abstraction, `ss_<name>_logic.js` = the device's logic.
 
-### 2. Load M4L Devices (in this order)
+### Loading into Live
 
-The four devices are in `m4l/`. Drag each `.maxpat` onto a track:
+Live only loads `.amxd`, not `.maxpat`. For each device:
 
-| Order | Device | Track Type | Purpose |
-|-------|--------|------------|---------|
-| 1 | `ss.listener` | Audio (vocal mic in) | Records, detects onsets, extracts chroma, builds dataset |
-| 2 | `ss.autonomy` | Same audio track | Reads amplitude, computes autonomy level |
-| 3 | `ss.memory` | Any track (no audio needed) | Manages segment layers (origin/recent/immediate) |
-| 4 | `ss.recall` | Audio (output to speakers) | MIDI chord → chroma query → 8-voice stereo playback |
+1. Drop an empty **Max Audio Effect** (listener, autonomy) or **Max Instrument** (recall) from Live's browser onto the right track.
+2. Click the device's **Edit** button to open it in Max, delete the default contents, and paste in the contents of the corresponding `m4l/ss.<name>.maxpat` (open it in Max, Select All, Copy).
+3. Save. Live writes an `.amxd` next to your Live Set. Keep `ss_<name>_logic.js` and `ss_voice.maxpat` in the same folder as the `.amxd` (or in Max's search path) so the `js` and `poly~` objects can find them.
 
-### 3. Routing
+### Routing
 
-- **Mic** → Audio track with ss.listener + ss.autonomy
-- **MIDI keyboard** → Track with ss.recall (set MIDI input)
-- **ss.recall output** → Main out (or a separate return channel)
+- Mic → vocal audio track → `ss.listener` → `ss.autonomy` → main out (both pass audio through)
+- MIDI keyboard → MIDI track → `ss.recall` → main out (the ghost)
+- Set the Live Set sample rate to 44.1 kHz or send `set_samplerate <sr>` to listener and recall
 
-### 4. Inter-device Communication
+### Inter-device communication
 
-The devices talk via Max `send`/`receive`:
-- `ss_segment` — listener → recall, memory (new segment info)
-- `ss_autonomy` — autonomy → recall, memory (autonomy level float)
-- `ss_act` — autonomy → recall, memory (act number 1-4)
+Plain Max `send`/`receive`, no OSC:
 
-All devices also send OSC to `127.0.0.1:9000` for event logging.
+| Name | Direction | Messages |
+|------|-----------|----------|
+| `ss_segment` | listener → recall, autonomy | `segment <id> <start> <len> <ts_ms>`, `onset_notify <count>`, `seg_chroma <id> <c0..c11>`, `seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>` |
+| `ss_autonomy` | autonomy → recall | float 0–1 every 100 ms (also recall's clock) |
+| `ss_act` | autonomy → recall | int 1–4 |
 
-## Quick Test (Audio Only)
+`ss_segment` is a shared bus: every device that receives it needs a handler (or a no-op) for each message, otherwise Max logs "no function" errors.
 
-1. Load ss.listener on your vocal mic track
-2. Load ss.autonomy on the same track (after ss.listener in the chain)
-3. Load ss.recall on a second audio track, set MIDI input to your keyboard
-4. Hit the REC toggle in ss.listener — sing a few phrases
-5. Play chords on the MIDI keyboard — ss.recall queries the growing corpus and plays back harmonically matched segments
-6. Click `strategy r` / `strategy a` / `strategy h` in ss.recall to switch retrieval modes
-7. Click `act 1` through `act 4` in ss.autonomy to test the four-act progression
+All devices also send OSC to `127.0.0.1:9000` for event logging only.
 
-## Event Logging
+## Quick test (audio only)
 
-Run the OSC logger alongside Ableton to capture all events to CSV:
+1. Load the three devices as above.
+2. Hit **REC** in ss.listener — sing a few phrases.
+3. Play chords on the keyboard — ss.recall queries the growing corpus and plays back harmonically matched segments.
+4. `strategy r` / `a` / `h` in ss.recall switches retrieval mode; `act 1`–`act 4` in ss.autonomy forces an act (transitions also happen on their own, see below).
+
+## Offline tests
+
+The logic in `m4l/*_logic.js` runs under node with stubs for the Max globals (`outlet`, `post`, `Buffer`, `Task`, `arrayfromargs`):
+
+```bash
+node --test 'test/*.test.js'
+```
+
+`test/max_stub.js` is the stub, `test/load.js` loads a logic file into an isolated `vm` context. Tests cover TIV, conflict scoring, the availability table, voice allocation, proactive/associative recall, act transitions, dynamics normalization, onset segmentation and descriptor extraction. They do not exercise FluCoMa objects or the patches themselves.
+
+## Event logging
 
 ```bash
 pip install python-osc
 python tools/osc_logger.py
 ```
 
-This creates timestamped CSV files in `logs/` — one per event type. Essential for ablation experiments (R/A/H strategy comparison) and practice-based research.
+Writes timestamped CSV files to `logs/`, one per event type. Needed for the R/A/H ablation and for practice-based evaluation.
 
-## Signal Flow
+## Signal flow
 
 ```
-Mic → [ss.listener] → record + onset detect + chroma analysis → dataset
-                            ↓ (segment info via send)
-MIDI keyboard → [ss.recall] → chroma query → kdtree → poly~ 8 voices → stereo out
-                     ↑ (autonomy + act via receive)
-Mic amplitude → [ss.autonomy] → autonomy level → send ss_autonomy / send ss_act
-                     ↑ (act 1-4 buttons)
-segments + act + autonomy → [ss.memory] → layer classification + eviction
-                                   ↓ (OSC port 9000)
-                            osc_logger.py (event log CSV)
-
-Camera → [ss.visual] (Jitter, planned — gated by 2026-10-25 checkpoint)
-           silhouette ring buffer, recalled by the same segment timestamps
-           via receive ss_segment → VHS degradation → jit.world
+Mic ──► [ss.listener]  record~ ss_corpus (5 min, non-looping)
+             │         fluid.onsetslice~ → segment → fluid.bufchroma~ → mean chroma → TIV → fluid.dataset~/kdtree~
+             │         + rms / zcr / crest / chroma entropy / chroma flux
+             ▼ send ss_segment
+      [ss.autonomy]    peakamp~ → density · average~ rms → dynamics · onset_notify → onset_count
+             │         autonomy = clamp(act baseline + density/silence/dynamics offsets)
+             │         acts 1→2→3→4 advance on performance metrics (8 s cooldown, forward-only)
+             ▼ send ss_autonomy / ss_act
+MIDI ──► [ss.recall]   chord → chroma → TIV → kdtree k=5 → conflict penalty + timbral re-rank → poly~ 8 voices ──► out
+                       memory layers: immediate / origin / recent / old, gated by act + autonomy
+                       proactive recall in acts 3–4; associative jump at autonomy > 0.6
+All devices ──► OSC 127.0.0.1:9000 ──► tools/osc_logger.py
+Camera ──► [ss.visual] (Jitter, planned — gated by the 2026-10-25 checkpoint, see docs/)
 ```
 
-## File Structure
+## File structure
 
 ```
 SS/
 ├── m4l/
-│   ├── ss.listener.maxpat      Max patch: recording + analysis
-│   ├── ss.recall.maxpat        Max patch: harmony-aware retrieval + 8-voice playback
-│   ├── ss.autonomy.maxpat      Max patch: four-act state machine
-│   ├── ss.memory.maxpat        Max patch: three-layer buffer management
-│   ├── ss_voice.maxpat         Max patch: poly~ voice subpatcher (used by ss.recall)
-│   ├── ss_listener_logic.js    JS: onset tracking, chroma computation, dataset
-│   ├── ss_recall_logic.js      JS: MIDI chord → chroma query, R/A/H strategies, availability
-│   ├── ss_autonomy_logic.js    JS: act envelope + density/silence/dynamics offsets
-│   └── ss_memory_logic.js      JS: origin/recent/immediate classification
-├── tools/
-│   └── osc_logger.py           Standalone OSC → CSV logger
-├── logs/                       Rehearsal/performance event logs (CSV)
-├── data/                       Test audio data
-├── CONVENTIONS.md                   Project conventions
-└── README.md
+│   ├── ss.listener.maxpat      device: recording + analysis
+│   ├── ss_listener_logic.js
+│   ├── ss.autonomy.maxpat      device: four-act state machine
+│   ├── ss_autonomy_logic.js
+│   ├── ss.recall.maxpat        device: retrieval + playback + memory layers
+│   ├── ss_recall_logic.js
+│   └── ss_voice.maxpat         poly~ voice abstraction (used by ss.recall)
+├── test/                       node test suite + Max stubs
+├── tools/osc_logger.py         OSC → CSV
+├── docs/                       project brief, research notes, paper skeleton
+├── data/                       test audio (gitignored)
+├── logs/                       rehearsal event logs (gitignored)
+├── CHANGELOG.md                engineering decisions, with the why
+└── CONVENTIONS.md                   conventions
 ```
 
-## OSC Protocol (port 9000)
+## OSC protocol (port 9000)
 
 ### Live events
 
 | Address | Args | Source |
 |---------|------|--------|
 | `/ss/recall` | seg_id timestamp_ms autonomy pan | ss.recall |
-| `/ss/autonomy` | float (0-1, every 100ms) | ss.autonomy |
+| `/ss/recall/tension` | TIV distance query↔segment, −1 if unavailable | ss.recall |
+| `/ss/recall/assoc` | from_id to_id tiv_distance | ss.recall |
+| `/ss/autonomy` | float 0–1, every 100 ms | ss.autonomy |
 | `/ss/act` | int name | ss.autonomy |
 | `/ss/onset` | seg_id count timestamp_ms | ss.listener |
 | `/ss/recording` | 0/1 | ss.listener |
-| `/ss/memory/layers` | origin recent immediate | ss.memory |
-| `/ss/memory/total` | count | ss.memory |
-| `/ss/memory/available` | count | ss.memory |
+| `/ss/memory/layers` | origin recent immediate | ss.recall |
+| `/ss/memory/total` | count | ss.recall |
+| `/ss/memory/available` | count | ss.recall |
 
-### Event log (for recording/ablation)
+### Event log
 
 | Address | Args |
 |---------|------|
-| `/ss/log/recall` | seg_id strategy voice autonomy pan dur_ms |
+| `/ss/log/recall` | seg_id strategy voice autonomy pan dur_ms tension |
 | `/ss/log/act` | prev_act new_act name autonomy |
 | `/ss/log/autonomy` | autonomy act vocal_density silence_ms dynamics |
 | `/ss/log/onset` | seg_id start_samp length_samp timestamp_ms count |
 | `/ss/log/analysis` | seg_id chroma_frames chroma_bins |
+| `/ss/log/descriptors` | seg_id rms zcr crest entropy flux dur_ms |
 | `/ss/log/memory` | elapsed_ms act autonomy origin recent immediate available |
 
-## Recall Strategies (R/A/H)
+## Recall strategies
 
-- **R (Random)** — control condition: picks a random available segment
-- **A (Age+Energy)** — prefers recent available segments (last 60% of pool)
-- **H (Harmony)** — core innovation: MIDI chord → 12-dim chroma vector → kdtree nearest-neighbor query, filtered by segment availability
+- **R (Random)** — control condition: a random available segment
+- **A (Age+Energy)** — prefers recent available segments (last 60 % of the pool)
+- **H (Harmony)** — MIDI chord → 12-dim chroma → TIV → kdtree nearest neighbours, then conflict penalty and timbral re-ranking
 
-## Segment Availability
+Acts select the strategy automatically: 1 → R, 2 → A, 3–4 → H.
 
-Both ss.memory and ss.recall track segment availability using the same rules:
+## Memory layers and availability
 
-| Layer | Age | Available when |
-|-------|-----|---------------|
-| Origin | recorded in first 30s | act >= 2 |
-| Immediate | < 5s ago | act <= 2 |
-| Recent | 5-60s ago | always |
-| Old | > 60s ago | autonomy > 0.4 |
+| Layer | Condition | Available when |
+|-------|-----------|----------------|
+| Immediate | age < 5 s | act ≤ 2 |
+| Origin | recorded in the first 30 s | act ≥ 2 |
+| Recent | age 5–60 s | always |
+| Old | age > 60 s | autonomy > 0.4 |
+
+Classification order matters: a segment from the first 30 s is *immediate* while fresh and only becomes *origin* afterwards. No eviction — `record~` is non-looping, so after five minutes recording stops and no segment ever points at overwritten audio.
+
+## Act transitions
+
+Forward-only, 8 s cooldown, toggle with `set_auto_act 0/1`, retune with `set_threshold <to_2|to_3|to_4> <param> <value>`:
+
+| Transition | Condition |
+|------------|-----------|
+| 1→2 | ≥ 6 onsets and ≥ 15 s |
+| 2→3 | density > 0.45 and dynamics > 0.55 and ≥ 45 s |
+| 3→4 | (silence ratio > 0.35 or density < 0.2) and ≥ 90 s |
+
+`dynamics` is RMS divided by a slowly decaying running peak, so thresholds are relative to the loudest moment of this performance, not to mic gain.

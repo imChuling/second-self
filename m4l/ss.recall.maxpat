@@ -31,7 +31,7 @@
 		"enablehscroll": 1,
 		"enablevscroll": 1,
 		"devicewidth": 280.0,
-		"description": "Second Self — Harmony-Aware Recall. MIDI chord → chroma query → kdtree retrieval → 8-voice poly~ stereo playback with autonomy-driven panning.",
+		"description": "Second Self — Harmony-Aware Recall (Max Instrument, on a MIDI track). MIDI chord → chroma query → kdtree retrieval → 8-voice poly~ stereo playback with autonomy-driven panning. Also owns the memory-layer model.",
 		"digest": "",
 		"tags": "",
 		"style": "",
@@ -41,7 +41,7 @@
 			{
 				"box": {
 					"maxclass": "comment",
-					"text": "=== ss.recall ===\nMIDI → Chroma Query → KDTree → 8-Voice Stereo Playback",
+					"text": "=== ss.recall (Max Instrument) ===\nMIDI → Chroma Query → KDTree → 8-Voice Stereo Playback · Memory Layers",
 					"id": "obj-1",
 					"numinlets": 1,
 					"numoutlets": 0,
@@ -59,17 +59,6 @@
 					"numoutlets": 1,
 					"outlettype": [ "" ],
 					"patching_rect": [ 650.0, 12.0, 95.0, 22.0 ]
-				}
-			},
-			{
-				"box": {
-					"maxclass": "newobj",
-					"text": "plugin~ 1",
-					"id": "obj-3",
-					"numinlets": 1,
-					"numoutlets": 1,
-					"outlettype": [ "signal" ],
-					"patching_rect": [ 30.0, 55.0, 65.0, 22.0 ]
 				}
 			},
 			{
@@ -163,33 +152,11 @@
 			{
 				"box": {
 					"maxclass": "newobj",
-					"text": "+~",
-					"id": "obj-15",
-					"numinlets": 2,
-					"numoutlets": 1,
-					"outlettype": [ "signal" ],
-					"patching_rect": [ 30.0, 440.0, 35.0, 22.0 ]
-				}
-			},
-			{
-				"box": {
-					"maxclass": "newobj",
-					"text": "+~",
-					"id": "obj-29",
-					"numinlets": 2,
-					"numoutlets": 1,
-					"outlettype": [ "signal" ],
-					"patching_rect": [ 160.0, 440.0, 35.0, 22.0 ]
-				}
-			},
-			{
-				"box": {
-					"maxclass": "newobj",
 					"text": "plugout~ 2",
 					"id": "obj-16",
 					"numinlets": 2,
 					"numoutlets": 0,
-					"patching_rect": [ 30.0, 510.0, 70.0, 22.0 ]
+					"patching_rect": [ 30.0, 440.0, 70.0, 22.0 ]
 				}
 			},
 			{
@@ -321,33 +288,11 @@
 			{
 				"box": {
 					"maxclass": "comment",
-					"text": "poly~ sums all 8 voices internally → stereo signal out",
+					"text": "poly~ sums all 8 voices internally → stereo out. Instrument device: no audio input, the vocal is heard on its own track.",
 					"id": "obj-27",
 					"numinlets": 1,
 					"numoutlets": 0,
-					"patching_rect": [ 150.0, 372.0, 300.0, 20.0 ],
-					"textcolor": [ 0.5, 0.5, 0.5, 1.0 ]
-				}
-			},
-			{
-				"box": {
-					"maxclass": "comment",
-					"text": "dry L + wet L",
-					"id": "obj-30",
-					"numinlets": 1,
-					"numoutlets": 0,
-					"patching_rect": [ 70.0, 442.0, 80.0, 20.0 ],
-					"textcolor": [ 0.5, 0.5, 0.5, 1.0 ]
-				}
-			},
-			{
-				"box": {
-					"maxclass": "comment",
-					"text": "dry R + wet R",
-					"id": "obj-31",
-					"numinlets": 1,
-					"numoutlets": 0,
-					"patching_rect": [ 200.0, 442.0, 80.0, 20.0 ],
+					"patching_rect": [ 150.0, 372.0, 420.0, 34.0 ],
 					"textcolor": [ 0.5, 0.5, 0.5, 1.0 ]
 				}
 			}
@@ -398,36 +343,12 @@
 			{
 				"patchline": {
 					"source": [ "obj-11", 0 ],
-					"destination": [ "obj-15", 1 ]
-				}
-			},
-			{
-				"patchline": {
-					"source": [ "obj-11", 1 ],
-					"destination": [ "obj-29", 1 ]
-				}
-			},
-			{
-				"patchline": {
-					"source": [ "obj-3", 0 ],
-					"destination": [ "obj-15", 0 ]
-				}
-			},
-			{
-				"patchline": {
-					"source": [ "obj-3", 0 ],
-					"destination": [ "obj-29", 0 ]
-				}
-			},
-			{
-				"patchline": {
-					"source": [ "obj-15", 0 ],
 					"destination": [ "obj-16", 0 ]
 				}
 			},
 			{
 				"patchline": {
-					"source": [ "obj-29", 0 ],
+					"source": [ "obj-11", 1 ],
 					"destination": [ "obj-16", 1 ]
 				}
 			},

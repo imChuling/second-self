@@ -1,13 +1,17 @@
 # Second Self — Project Conventions
 
 ## What This Is
-A live performance: singer + a "ghost" assembled during the song from their own recorded voice and silhouette. Four M4L audio devices + one planned Jitter visual device. No discrete GPU, no neural inference (M2 MacBook Air). Do not describe this project as "mixed reality" — silhouette projection is not MR.
+A live performance: singer + a "ghost" assembled during the song from their own recorded voice and silhouette. Three M4L audio devices + one planned Jitter visual device. No discrete GPU, no neural inference (M2 MacBook Air). Do not describe this project as "mixed reality" — silhouette projection is not MR.
 
 ## Code Layout
-- `m4l/` — Max for Live devices (.maxpat) and JS logic (.js). Each device has paired files: `ss.<name>.maxpat` + `ss_<name>_logic.js`.
-- Visual layer (planned, gated by the 2026-10-25 checkpoint): a fifth M4L device `ss.visual` built in Jitter. It shares segment timestamps via `receive ss_segment` — no OSC hop.
-- `data/` — Test audio/MIDI data.
-- `logs/` — Rehearsal event logs.
+- `m4l/` — flat on purpose: Max resolves `js <file>` and `poly~ <abstraction>` relative to the device, so logic files stay next to their patches.
+  - `ss.<name>.maxpat` = M4L device, `ss_<name>_logic.js` = its logic, `ss_<name>.maxpat` = abstraction (only `ss_voice`).
+  - `ss.listener` (Audio Effect), `ss.autonomy` (Audio Effect), `ss.recall` (**Instrument** — it takes MIDI, so it must sit on a MIDI track).
+  - Planned: `ss.visual` (Jitter), gated by the 2026-10-25 checkpoint; receives `ss_segment`, no OSC hop.
+- `test/` — node test suite. `max_stub.js` fakes the Max globals, `load.js` runs a logic file in a `vm` context. Run `node --test 'test/*.test.js'` after any JS change.
+- `docs/` — project brief, research notes, NIME skeleton.
+- `tools/osc_logger.py` — OSC → CSV.
+- `data/`, `logs/` — gitignored test audio and rehearsal logs.
 
 ## Max/JS Conventions
 - Max patches are JSON. Edit carefully — broken JSON = unopenable patch.
@@ -15,33 +19,36 @@ A live performance: singer + a "ghost" assembled during the song from their own 
 - FluCoMa API: `addpoint <id> <buffer_name>`, `knearest <buffer_name> <k>`, `fit <dataset_name>`.
 - Buffer channels are 1-indexed in `peek()`/`poke()`, frames are 0-indexed.
 - Named FluCoMa objects (fluid.dataset~, fluid.kdtree~) are shared across M4L devices in the same Live Set.
+- Max 8 `js` has no `require`/`include`. `chroma_to_tiv()` is therefore duplicated in listener and recall; `test/listener.test.js` asserts the two agree. Do not add a third copy — put shared logic in recall.
+- The logic files are testable because every Max global they touch is stubbed in `test/max_stub.js`. If you use a new Max API in a logic file, add it to the stub.
 
 ## Signal Flow
 ```
-ss.listener (analyze vocal) → ss_segment / ss_descriptors / ss_tree (shared)
-  ├─ seg_chroma <id> <c0..c11>           → recall + memory (harmony)
-  ├─ seg_desc <id> <rms zcr crest entropy flux dur_ms> → recall + memory (timbre)
-  └─ onset_notify                        → autonomy (act transition tracking)
-ss.autonomy (amplitude + onset density → 4-act state machine)
-  ├─ ss_autonomy (float) + ss_act (int)
+ss.listener (vocal track) → record~ ss_corpus · onsetslice~ · bufchroma~ → ss_descriptors / ss_tree
+  └─ send ss_segment: segment · onset_notify · seg_chroma <c0..c11> · seg_desc <rms zcr crest entropy flux dur_ms>
+ss.autonomy (vocal track) ← peakamp~ (density) · average~ rms (dynamics) · ss_segment (onset_notify)
+  ├─ autonomy = clamp(act baseline + offsets)  → send ss_autonomy (100ms) / ss_act
   └─ semi-autonomous act transitions (forward-only 1→2→3→4, 8s cooldown)
-ss.memory (segment aging/eviction) → layer classification
-ss.recall (MIDI chord → chroma → kdtree → timbral re-rank → poly~ 8 voices)
+ss.recall (MIDI track) ← ss_segment · ss_autonomy (also its clock) · ss_act
+  ├─ memory layers: classify() immediate/origin/recent/old, layer_available() by act + autonomy
+  ├─ MIDI chord → chroma → TIV → kdtree k=5 → conflict penalty → timbral re-rank → poly~ 8 voices
   ├─ timbral re-ranking: autonomy < 0.5 → prefer similar (罔两), > 0.5 → different (物化)
-  ├─ associative jumps: autonomy > 0.6 → proactive recall picks the TIV-most-distant available segment
-  └─ recall receives: ss_segment, ss_autonomy, ss_act — filters by availability
+  ├─ proactive recall (acts 3–4, silence > 3s); associative jump at autonomy > 0.6 → TIV-most-distant
+  └─ /ss/memory/* layer report every 500ms
 ss_segment is a shared bus: every device that receives it needs a handler (or no-op) for
   segment / onset_notify / seg_chroma / seg_desc, otherwise Max logs "no function" errors.
-All devices → OSC 127.0.0.1:9000 → osc_logger.py (event log only)
+All devices → OSC 127.0.0.1:9000 → tools/osc_logger.py (event log only)
 ```
 
-## Segment Availability (shared logic in recall + memory)
+## Segment Availability (`ss_recall_logic.js`: `classify()` + `layer_available()`)
 | Layer | Condition | Available when |
 |-------|-----------|---------------|
-| Origin | timestamp <= 30s | act >= 2 |
 | Immediate | age < 5s | act <= 2 |
+| Origin | timestamp <= 30s (and not immediate) | act >= 2 |
 | Recent | age 5-60s | always |
 | Old | age > 60s | autonomy > 0.4 |
+
+Check immediate before origin, or Act 1 has nothing to play. No eviction: `record~` is non-looping, recording stops at 5 min.
 
 At autonomy > 0.6, proactive recall (ghost-initiated, Acts 3–4, silence > 3s) bypasses the kdtree and jumps to the most harmonically distant available segment (associative jump, logged as `/ss/recall/assoc`).
 

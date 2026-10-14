@@ -5,6 +5,35 @@ Each entry records **what changed**, **why**, and **where** it came from.
 
 ---
 
+## 2026-10-14 — Refactor: Three Devices, Offline Test Suite, ss.recall as Instrument
+
+**Source**: Structural audit after the wiring fixes. Goal: remove duplicated state, make 1400 LOC of never-run logic verifiable without Ableton, and fix a device-type error that would have blocked the first rehearsal.
+
+### ss.memory merged into ss.recall (4 devices → 3)
+- **Files**: `m4l/ss_recall_logic.js` (`classify()`, `layer_available()`, `report_layers()`); `m4l/ss.memory.maxpat` and `m4l/ss_memory_logic.js` deleted.
+- **Why**: memory and recall each kept their own copy of the layer constants, the availability rules and a clock (500 ms vs 100 ms). Memory's eviction only shrank its own counts — recall never evicted — so it changed nothing audible. Its one real output, the `/ss/memory/*` layer report, now comes from recall every 5 autonomy ticks (500 ms) using the same classification that gates playback, so what is reported is exactly what is available.
+- **Eviction dropped entirely**: `record~ ss_corpus` has no `@loop`, so recording stops at `BUFFER_MS` and no segment ever points at overwritten audio. The "buffer wraparound" note in the 2026-10-03 hygiene entry was wrong about the mechanism; the conclusion (no fix needed for a 3–5 min piece) stands.
+- **Paper impact**: none. The three-layer memory is still a named component — it is a module inside recall rather than a separate device.
+
+### ss.recall is a Max Instrument, not an Audio Effect
+- **File**: `m4l/ss.recall.maxpat` — removed `plugin~ 1`, the two `+~` dry mixes and their comments; `poly~` L/R go straight to `plugout~ 2`.
+- **Why**: the patch took MIDI via `midiin` but was wired as an audio effect, and the README put it on an audio track with a MIDI keyboard routed in. Live cannot route MIDI into an audio track's effects, so ss.recall would never have received a chord. As an Instrument on a MIDI track it gets MIDI and outputs the ghost; the vocal is heard on its own track, so the dry path was never needed.
+
+### Offline test suite (`test/`)
+- `max_stub.js` fakes `outlet`, `post`, `arrayfromargs`, `Buffer` (named, peek/poke/framecount/channelcount), `Task` (schedule/cancel + a manual clock) and `samplerate`. `load.js` runs a logic file in a `vm` context so top-level functions and vars are inspectable.
+- 34 tests, `node --test 'test/*.test.js'`, ~150 ms, no dependencies. Cover: TIV properties (scale invariance, transposition preserves magnitudes), conflict penalty, descriptor distance, the full availability table, anti-repetition, voice allocation and steal, act→strategy, harmony query, conflict vs rank at low/high autonomy, the proactive zero-history guard (regression for the 2026-10-03 bug), associative jump target, layer reporting, autonomy baselines/clamping/offsets, dynamics gain-invariance, every act transition including the cooldown, forward-only, `set_auto_act`, `set_threshold`, onset segmentation (min length, max clamp, stop), descriptor extraction on a synthetic sine + chroma frames, and that listener's stored TIV equals recall's `chroma_to_tiv()` of the same chroma (guards the unavoidable duplication).
+- **Found while writing them**: nothing in the logic was wrong, but two of my own test assumptions were (the realm-prototype of vm arrays; `loadbang()` ticking once). The suite is the regression net for the 10-25 checkpoint precondition.
+
+### Layout
+- `docs/` now holds the project brief, research notes and NIME skeleton. `m4l/` stays flat because Max resolves `js` and `poly~` files relative to the device. `ss_voice.maxpat` keeps its underscore: dot = device, underscore = abstraction.
+
+### Not done, deliberately
+- `chroma_to_tiv()` remains duplicated (listener, recall): Max 8 `js` has no module system. If the bundled Max is 9, the `v8` object's `require()` would remove it — check in Live before deciding.
+- `desc_distance()` weights are still guesses; they need a rehearsal log to tune.
+- No `.amxd` files in the repo: Live writes them next to the Set. README documents the paste-into-empty-device route.
+
+---
+
 ## 2026-10-14 — Wiring Fixes: Act Transitions Can Now Fire; Dead Topology Removed
 
 **Source**: Strict audit found the semi-autonomous act transitions could never trigger and memory's topology graph was never consumed.
