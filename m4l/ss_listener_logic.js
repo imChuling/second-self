@@ -5,7 +5,8 @@
     Lives inside ss.listener.maxpat as [js ss_listener_logic.js].
 
     Inlets:
-        0 — messages: onset <sync_pos>, analysis_done, start, stop, set_samplerate <sr>
+        0 — messages: onset <sync_pos>, analysis_done, start, stop [<sync_pos>],
+                      set_samplerate <sr>
 
     Outlets:
         0 — to fluid.buf.chroma~: startframe, numframes, bang
@@ -14,6 +15,7 @@
                           onset_notify <count>
                           seg_chroma <id> <c0..c11>
                           seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>
+                          clear   (on start: record~ rewrites the buffer from 0)
         2 — to fluid.dataset~: addpoint <id> (after writing mean to _mean_temp buffer)
         3 — to send/OSC: various status messages
 */
@@ -93,6 +95,12 @@ function set_samplerate(v) {
 // ── recording control ──────────────────────────────────────────
 
 function start() {
+    // record~ starts again at frame 0, so every segment of a previous
+    // take now points at audio that is being overwritten, and seg_N ids
+    // restart — the dataset would reject them as duplicates. Drop the old
+    // take everywhere: our dataset and every device on the ss_segment bus.
+    outlet(2, "clear");
+    outlet(1, "clear");
     recording   = true;
     prev_onset  = 0;
     seg_count   = 0;
@@ -102,7 +110,11 @@ function start() {
     post("ss.listener: recording started\n");
 }
 
-function stop() {
+// The patch snapshots record~'s sync position as it stops and passes it
+// here, so the phrase sung since the last onset becomes a segment too
+// (otherwise the last line of the song is never remembered).
+function stop(sync_pos) {
+    if (recording && typeof sync_pos === "number") onset(sync_pos);
     recording = false;
     outlet(3, "/ss/recording", 0);
     post("ss.listener: stopped — " + seg_count + " segments\n");
@@ -127,12 +139,11 @@ function onset(sync_pos) {
     current_length = seg_length;
     var ts_ms = Math.round((seg_start / sr) * 1000);
 
-    // trigger chroma analysis on the segment (outlet 0 → fluid.buf.chroma~)
-    outlet(0, "startframe",  seg_start);
-    outlet(0, "numframes",   seg_length);
-    outlet(0, "bang");
+    prev_onset = cur;
 
-    // notify other devices (outlet 1)
+    // notify other devices (outlet 1) before analysis: fluid.bufchroma~
+    // @blocking 1 can call analysis_done back before outlet() returns,
+    // and seg_chroma/seg_desc should follow the segment they describe
     outlet(1, "segment", current_id, seg_start, seg_length, ts_ms);
     outlet(1, "onset_notify", seg_count);
 
@@ -140,7 +151,10 @@ function onset(sync_pos) {
     outlet(3, "/ss/log/onset", current_id, seg_start, seg_length, ts_ms, seg_count);
     outlet(3, "count", seg_count);
 
-    prev_onset = cur;
+    // trigger chroma analysis on the segment (outlet 0 → fluid.bufchroma~)
+    outlet(0, "startframe",  seg_start);
+    outlet(0, "numframes",   seg_length);
+    outlet(0, "bang");
 }
 
 // ── time-domain feature extraction (from audio buffer) ────────

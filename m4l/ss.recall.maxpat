@@ -397,6 +397,17 @@
 					"outlettype": [ "" ],
 					"patching_rect": [ 650.0, 75.0, 140.0, 22.0 ]
 				}
+			},
+			{
+				"box": {
+					"id": "obj-49",
+					"maxclass": "newobj",
+					"text": "route knearest",
+					"numinlets": 2,
+					"numoutlets": 2,
+					"outlettype": [ "", "" ],
+					"patching_rect": [ 175.0, 265.0, 90.0, 22.0 ]
+				}
 			}
 		],
 		"lines": [
@@ -422,12 +433,6 @@
 				"patchline": {
 					"source": [ "obj-8", 0 ],
 					"destination": [ "obj-9", 0 ]
-				}
-			},
-			{
-				"patchline": {
-					"source": [ "obj-9", 0 ],
-					"destination": [ "obj-10", 0 ]
 				}
 			},
 			{
@@ -560,6 +565,18 @@
 				"patchline": {
 					"source": [ "obj-48", 0 ],
 					"destination": [ "obj-8", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-9", 0 ],
+					"destination": [ "obj-49", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-49", 0 ],
+					"destination": [ "obj-10", 0 ]
 				}
 			}
 		],

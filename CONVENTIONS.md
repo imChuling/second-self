@@ -22,6 +22,8 @@ A live performance: singer + a "ghost" assembled during the song from their own 
 - Live 12 bundles Max 8.6.0 (checked 2026-10-14), so no `v8`/`require`.
 - Max `js` has **no sample-rate global**. Patches send `set_samplerate` from `[live.thisdevice] → [adstatus sr] → [prepend set_samplerate]`; never reference `samplerate` in a logic file. `test/max_stub.js` deliberately leaves it undefined so such a reference fails the tests.
 - Wiring facts that bit us: `record~` starts/stops from an int in its **left** inlet (the right two inlets are start/end points); `fluid.onsetslice~` outlet 0 is the impulse signal, outlet 1 is the attribute-dump outlet — go through `edge~` to get a bang.
+- More wiring facts (found 2026-11-11 on the first real run in Max): `line` with an int first argument outputs ints, so gains below 1 truncate to 0 — write `line 0. 5`; `fluid.kdtree~` prefixes its result with `knearest`, so put `route knearest` before the logic file; `fluid.onsetslice~ @minslicelength` is in **hops** (512 samples by default), not samples — the JS enforces the 400ms minimum.
+- `ss.listener` `start` clears the dataset and sends `clear` on `ss_segment`, because `record~` rewrites the buffer from frame 0 and `seg_N` ids restart. `stop <sync_pos>` synthesizes a final onset so the last phrase is stored.
 - Max 8 `js` has no `require`/`include`. `chroma_to_tiv()` is therefore duplicated in listener and recall; `test/listener.test.js` asserts the two agree. Do not add a third copy — put shared logic in recall.
 - The logic files are testable because every Max global they touch is stubbed in `test/max_stub.js`. If you use a new Max API in a logic file, add it to the stub.
 - Note-value `metro` (e.g. `metro 4n @quantize 4n`) follows Live's transport inside M4L and does not fire while the transport is stopped — anything driven by it needs a time-based fallback.
@@ -29,7 +31,7 @@ A live performance: singer + a "ghost" assembled during the song from their own 
 ## Signal Flow
 ```
 ss.listener (vocal track) → record~ ss_corpus · onsetslice~ · bufchroma~ → ss_descriptors / ss_tree
-  └─ send ss_segment: segment · onset_notify · seg_chroma <c0..c11> · seg_desc <rms zcr crest entropy flux dur_ms>
+  └─ send ss_segment: segment · onset_notify · seg_chroma <c0..c11> · seg_desc <rms zcr crest entropy flux dur_ms> · clear (on start)
 ss.autonomy (vocal track) ← peakamp~ (density) · average~ rms (dynamics) · ss_segment (onset_notify)
   ├─ autonomy = clamp(act baseline + offsets)  → send ss_autonomy (100ms) / ss_act
   └─ semi-autonomous act transitions (forward-only 1→2→3→4, 8s cooldown)
@@ -41,7 +43,7 @@ ss.recall (MIDI track) ← ss_segment · ss_autonomy (also its clock) · ss_act
   ├─ proactive recall (acts 3–4, silence > 3s); associative jump at autonomy > 0.6 → TIV-most-distant
   └─ /ss/memory/* layer report every 500ms
 ss_segment is a shared bus: every device that receives it needs a handler (or no-op) for
-  segment / onset_notify / seg_chroma / seg_desc, otherwise Max logs "no function" errors.
+  segment / onset_notify / seg_chroma / seg_desc / clear, otherwise Max logs "no function" errors.
 All devices → OSC 127.0.0.1:9000 → tools/osc_logger.py (event log only)
 ```
 

@@ -105,7 +105,7 @@
 			{
 				"box": {
 					"maxclass": "newobj",
-					"text": "line 5",
+					"text": "line 0. 5",
 					"id": "obj-8",
 					"numinlets": 2,
 					"numoutlets": 1,
@@ -127,7 +127,7 @@
 			{
 				"box": {
 					"maxclass": "newobj",
-					"text": "line 5",
+					"text": "line 0. 5",
 					"id": "obj-10",
 					"numinlets": 2,
 					"numoutlets": 1,

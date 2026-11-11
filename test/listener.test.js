@@ -117,3 +117,49 @@ test("analysis_done: empty chroma buffer is skipped without output", () => {
     l.analysis_done();
     assert.equal(l.__test.out.length, 0);
 });
+
+test("stop: the phrase since the last onset becomes a final segment", () => {
+    const l = fresh();
+    l.onset(0.01);                           // seg_1: 0 → 3s
+    l.stop(0.02);                            // stopped at 6s: seg_2 = 3s → 6s
+    const seg = l.__test.last(1, "segment").args;
+    assert.deepEqual(seg, ["segment", "seg_2", Math.round(0.01 * BUF_SAMPS), 3 * SR, 3000]);
+    assert.ok(l.__test.last(0, "bang"), "final segment is analysed");
+    assert.equal(l.recording, false);
+});
+
+test("stop: a tail shorter than 400ms is not kept", () => {
+    const l = fresh();
+    l.onset(0.01);
+    l.__test.clearOut();
+    l.stop(0.01 + 0.001);                    // 300ms after the last onset
+    assert.equal(l.__test.calls(1, "segment").length, 0);
+});
+
+test("stop: without a position (or when not recording) nothing is synthesized", () => {
+    const l = fresh();
+    l.stop();
+    l.stop(0.5);
+    assert.equal(l.__test.calls(1, "segment").length, 0);
+});
+
+test("start: clears the dataset and tells the bus to drop the previous take", () => {
+    const l = fresh();
+    l.onset(0.01);
+    l.stop(0.02);
+    l.__test.clearOut();
+    l.start();
+    assert.ok(l.__test.last(2, "clear"), "dataset cleared");
+    assert.ok(l.__test.last(1, "clear"), "ss_segment bus cleared");
+    l.onset(0.01);
+    assert.equal(l.__test.last(1, "segment").args[1], "seg_1");
+});
+
+test("onset: the segment is announced before its analysis is triggered", () => {
+    const l = fresh();
+    l.onset(0.01);
+    const out = l.__test.out;
+    const segAt = out.findIndex(o => o.outlet === 1 && o.args[0] === "segment");
+    const bangAt = out.findIndex(o => o.outlet === 0 && o.args[0] === "bang");
+    assert.ok(segAt >= 0 && bangAt > segAt);
+});

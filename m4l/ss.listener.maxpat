@@ -150,18 +150,7 @@
 					"numinlets": 2,
 					"numoutlets": 1,
 					"outlettype": [ "" ],
-					"patching_rect": [ 110.0, 140.0, 40.0, 22.0 ]
-				}
-			},
-			{
-				"box": {
-					"maxclass": "message",
-					"text": "stop",
-					"id": "obj-11",
-					"numinlets": 2,
-					"numoutlets": 1,
-					"outlettype": [ "" ],
-					"patching_rect": [ 160.0, 140.0, 35.0, 22.0 ]
+					"patching_rect": [ 150.0, 170.0, 40.0, 22.0 ]
 				}
 			},
 			{
@@ -178,7 +167,7 @@
 			{
 				"box": {
 					"maxclass": "newobj",
-					"text": "fluid.onsetslice~ @metric 9 @threshold 0.35 @minslicelength 22050",
+					"text": "fluid.onsetslice~ @metric 9 @threshold 0.35 @minslicelength 30",
 					"id": "obj-13",
 					"numinlets": 1,
 					"numoutlets": 2,
@@ -349,8 +338,7 @@
 					"patching_rect": [ 200.0, 210.0, 380.0, 20.0 ],
 					"textcolor": [ 0.5, 0.5, 0.5, 1.0 ]
 				}
-			}
-			,
+			},
 			{
 				"box": {
 					"maxclass": "newobj",
@@ -383,6 +371,60 @@
 					"outlettype": [ "" ],
 					"patching_rect": [ 500.0, 75.0, 140.0, 22.0 ]
 				}
+			},
+			{
+				"box": {
+					"id": "obj-36",
+					"maxclass": "newobj",
+					"text": "t 1 b",
+					"numinlets": 1,
+					"numoutlets": 2,
+					"outlettype": [ "int", "bang" ],
+					"patching_rect": [ 110.0, 140.0, 40.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"id": "obj-37",
+					"maxclass": "newobj",
+					"text": "t 0 b",
+					"numinlets": 1,
+					"numoutlets": 2,
+					"outlettype": [ "int", "bang" ],
+					"patching_rect": [ 200.0, 140.0, 40.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"id": "obj-38",
+					"maxclass": "newobj",
+					"text": "snapshot~ 0",
+					"numinlets": 2,
+					"numoutlets": 1,
+					"outlettype": [ "float" ],
+					"patching_rect": [ 250.0, 185.0, 72.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"id": "obj-39",
+					"maxclass": "newobj",
+					"text": "prepend stop",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"outlettype": [ "" ],
+					"patching_rect": [ 250.0, 215.0, 80.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"id": "obj-40",
+					"maxclass": "comment",
+					"text": "stop: snapshot the record position first, so the last phrase becomes a segment",
+					"numinlets": 1,
+					"numoutlets": 0,
+					"patching_rect": [ 330.0, 185.0, 260.0, 33.0 ]
+				}
 			}
 		],
 		"lines": [
@@ -407,36 +449,12 @@
 			{
 				"patchline": {
 					"source": [ "obj-7", 0 ],
-					"destination": [ "obj-12", 0 ]
-				}
-			},
-			{
-				"patchline": {
-					"source": [ "obj-7", 0 ],
 					"destination": [ "obj-9", 0 ]
 				}
 			},
 			{
 				"patchline": {
-					"source": [ "obj-9", 0 ],
-					"destination": [ "obj-10", 0 ]
-				}
-			},
-			{
-				"patchline": {
-					"source": [ "obj-9", 1 ],
-					"destination": [ "obj-11", 0 ]
-				}
-			},
-			{
-				"patchline": {
 					"source": [ "obj-10", 0 ],
-					"destination": [ "obj-16", 0 ]
-				}
-			},
-			{
-				"patchline": {
-					"source": [ "obj-11", 0 ],
 					"destination": [ "obj-16", 0 ]
 				}
 			},
@@ -545,6 +563,60 @@
 			{
 				"patchline": {
 					"source": [ "obj-32", 0 ],
+					"destination": [ "obj-16", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-9", 0 ],
+					"destination": [ "obj-36", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-36", 1 ],
+					"destination": [ "obj-10", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-36", 0 ],
+					"destination": [ "obj-12", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-9", 1 ],
+					"destination": [ "obj-37", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-37", 0 ],
+					"destination": [ "obj-12", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-37", 1 ],
+					"destination": [ "obj-38", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-12", 0 ],
+					"destination": [ "obj-38", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-38", 0 ],
+					"destination": [ "obj-39", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-39", 0 ],
 					"destination": [ "obj-16", 0 ]
 				}
 			}
