@@ -18,11 +18,15 @@
                           clear   (on start: record~ rewrites the buffer from 0)
         2 — to fluid.dataset~: addpoint <id> (after writing mean to _mean_temp buffer)
         3 — to send/OSC: various status messages
+        4 — transient split (route hpss comp): per segment, fluid.bufhpss~
+            separates the segment and fluid.bufcompose~ writes its
+            percussive part into ss_corpus_p at the same frames, so
+            ss.recall can fade consonants out as dry - k * P with no latency
 */
 
 autowatch = 1;
 inlets  = 1;
-outlets = 4;
+outlets = 5;
 
 var BUFFER_MS     = 300000;   // 5 minutes
 var MIN_SEG_SAMPS = 0;        // set in loadbang from samplerate
@@ -87,7 +91,10 @@ function recalc() {
     MAX_SEG_SAMPS = Math.round(sr * 4.0);   // 4 s maximum
 }
 
+// [adstatus sr] sends menu messages (clear / append ...) out its left
+// outlet and the number out its right; only a positive number is a rate.
 function set_samplerate(v) {
+    if (typeof v !== "number" || !(v > 0)) return;
     sr = v;
     recalc();
 }
@@ -155,6 +162,12 @@ function onset(sync_pos) {
     outlet(0, "startframe",  seg_start);
     outlet(0, "numframes",   seg_length);
     outlet(0, "bang");
+
+    // transient split (outlet 4): compose target first, then run the split
+    outlet(4, "comp", "deststartframe", seg_start);
+    outlet(4, "hpss", "startframe", seg_start);
+    outlet(4, "hpss", "numframes", seg_length);
+    outlet(4, "hpss", "bang");
 }
 
 // ── time-domain feature extraction (from audio buffer) ────────

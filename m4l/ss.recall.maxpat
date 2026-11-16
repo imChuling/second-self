@@ -144,15 +144,15 @@
 					"text": "poly~ ss_voice 8",
 					"id": "obj-11",
 					"numinlets": 1,
-					"numoutlets": 2,
-					"outlettype": [ "signal", "signal" ],
+					"numoutlets": 6,
+					"outlettype": [ "signal", "signal", "signal", "signal", "signal", "signal" ],
 					"patching_rect": [ 30.0, 370.0, 110.0, 22.0 ]
 				}
 			},
 			{
 				"box": {
 					"maxclass": "newobj",
-					"text": "plugout~ 2",
+					"text": "plugout~",
 					"id": "obj-16",
 					"numinlets": 2,
 					"numoutlets": 0,
@@ -408,6 +408,94 @@
 					"outlettype": [ "", "" ],
 					"patching_rect": [ 175.0, 265.0, 90.0, 22.0 ]
 				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"id": "obj-50",
+					"numinlets": 2,
+					"numoutlets": 2,
+					"patching_rect": [ 200.0, 405.0, 135.0, 22.0 ],
+					"text": "poly~ ss_reverb 1",
+					"outlettype": [ "signal", "signal" ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "message",
+					"id": "obj-51",
+					"numinlets": 2,
+					"numoutlets": 1,
+					"patching_rect": [ 650.0, 110.0, 114.0, 22.0 ],
+					"text": "set_fx_depth 1",
+					"outlettype": [ "" ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "message",
+					"id": "obj-52",
+					"numinlets": 2,
+					"numoutlets": 1,
+					"patching_rect": [ 760.0, 110.0, 114.0, 22.0 ],
+					"text": "set_fx_depth 0",
+					"outlettype": [ "" ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "flonum",
+					"id": "obj-53",
+					"numinlets": 1,
+					"numoutlets": 2,
+					"patching_rect": [ 650.0, 140.0, 50.0, 22.0 ],
+					"outlettype": [ "", "bang" ],
+					"minimum": 0.0,
+					"maximum": 1.0,
+					"format": 6
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"id": "obj-54",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [ 650.0, 170.0, 156.0, 22.0 ],
+					"text": "prepend set_fx_depth",
+					"outlettype": [ "" ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "comment",
+					"text": "voice processing depth: 1 = arc on (default), 0 = bypass (use 0 for R/A/H ablation)",
+					"id": "obj-55",
+					"numinlets": 1,
+					"numoutlets": 0,
+					"patching_rect": [ 650.0, 200.0, 280.0, 33.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "pfft~ ss_dissolve 2048 4",
+					"id": "obj-56",
+					"numinlets": 2,
+					"numoutlets": 2,
+					"outlettype": [ "signal", "signal" ],
+					"patching_rect": [ 355.0, 405.0, 160.0, 22.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "comment",
+					"text": "voice outs 1/2 dry · 3/4 → reverb · 5/6 → dissolve (pfft~)",
+					"id": "obj-57",
+					"numinlets": 1,
+					"numoutlets": 0,
+					"patching_rect": [ 200.0, 431.0, 360.0, 20.0 ]
+				}
 			}
 		],
 		"lines": [
@@ -557,7 +645,7 @@
 			},
 			{
 				"patchline": {
-					"source": [ "obj-47", 0 ],
+					"source": [ "obj-47", 1 ],
 					"destination": [ "obj-48", 0 ]
 				}
 			},
@@ -577,6 +665,78 @@
 				"patchline": {
 					"source": [ "obj-49", 0 ],
 					"destination": [ "obj-10", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-11", 2 ],
+					"destination": [ "obj-50", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-11", 3 ],
+					"destination": [ "obj-50", 1 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-50", 0 ],
+					"destination": [ "obj-16", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-50", 1 ],
+					"destination": [ "obj-16", 1 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-51", 0 ],
+					"destination": [ "obj-8", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-52", 0 ],
+					"destination": [ "obj-8", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-54", 0 ],
+					"destination": [ "obj-8", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-53", 0 ],
+					"destination": [ "obj-54", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-11", 4 ],
+					"destination": [ "obj-56", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-11", 5 ],
+					"destination": [ "obj-56", 1 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-56", 0 ],
+					"destination": [ "obj-16", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-56", 1 ],
+					"destination": [ "obj-16", 1 ]
 				}
 			}
 		],

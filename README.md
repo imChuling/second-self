@@ -28,7 +28,7 @@ Three Max for Live devices, no neural inference, no discrete GPU (M2 MacBook Air
 | `ss.autonomy` | Audio Effect | same vocal track, after ss.listener | amplitude → autonomy level; four-act state machine with semi-autonomous transitions |
 | `ss.recall` | **Instrument** | MIDI track (keyboard input) | MIDI chord → TIV query → kdtree → timbral re-rank → 8-voice stereo playback; owns the memory-layer model |
 
-`ss_voice.maxpat` is the `poly~` voice abstraction used by ss.recall, not a device. Naming: `ss.<name>.maxpat` = device, `ss_<name>.maxpat` = abstraction, `ss_<name>_logic.js` = the device's logic.
+`ss_voice.maxpat` (the `poly~` voice), `ss_reverb.maxpat` and `ss_dissolve.maxpat` are abstractions used by ss.recall, not devices. Naming: `ss.<name>.maxpat` = device, `ss_<name>.maxpat` = abstraction, `ss_<name>_logic.js` = the device's logic.
 
 ### Loading into Live
 
@@ -36,13 +36,14 @@ Live only loads `.amxd`, not `.maxpat`. For each device:
 
 1. Drop an empty **Max Audio Effect** (listener, autonomy) or **Max Instrument** (recall) from Live's browser onto the right track.
 2. Click the device's **Edit** button to open it in Max, delete the default contents, and paste in the contents of the corresponding `m4l/ss.<name>.maxpat` (open it in Max, Select All, Copy).
-3. Save. Live writes an `.amxd` next to your Live Set. Keep `ss_<name>_logic.js` and `ss_voice.maxpat` in the same folder as the `.amxd` (or in Max's search path) so the `js` and `poly~` objects can find them.
+3. **Save As… into this repo's `m4l/` folder** (e.g. `m4l/ss.listener.amxd`). The `js`, `poly~` and `pfft~` objects look for `ss_<name>_logic.js`, `ss_voice.maxpat`, `ss_reverb.maxpat` and `ss_dissolve.maxpat` next to the device, so saving there means nothing has to be copied. If you save elsewhere, copy those files alongside the `.amxd`.
 
 ### Routing
 
 - Mic → vocal audio track → `ss.listener` → `ss.autonomy` → main out (both pass audio through)
 - MIDI keyboard → MIDI track → `ss.recall` → main out (the ghost)
-- Set the Live Set sample rate to 44.1 kHz or send `set_samplerate <sr>` to listener and recall
+- The sample rate is read automatically when a device loads (any rate works). If you change Live's sample rate afterwards, reload the devices.
+- Wear headphones: the ghost coming out of speakers gets recorded back into the corpus.
 - **Start Live's transport** at the song's tempo: recalls are released on the next beat (`metro 4n @quantize 4n`). If the transport is stopped, each recall plays after a 1.5 s fallback instead. The `sync` toggle on the device (or `set_beat_sync 0`) disables quantization; `set_beat_timeout <ms>` changes the fallback.
 
 ### Inter-device communication
@@ -115,7 +116,9 @@ SS/
 │   ├── ss_autonomy_logic.js
 │   ├── ss.recall.maxpat        device: retrieval + playback + memory layers
 │   ├── ss_recall_logic.js
-│   └── ss_voice.maxpat         poly~ voice abstraction (used by ss.recall)
+│   ├── ss_voice.maxpat         poly~ voice: MC grain clouds, erode, sends (used by ss.recall)
+│   ├── ss_reverb.maxpat        shared reverb (MSP feedback delay network)
+│   └── ss_dissolve.maxpat      shared spectral dissolve (pfft~)
 ├── test/                       node test suite + Max stubs
 ├── tools/osc_logger.py         OSC → CSV
 ├── docs/                       project brief, research notes, paper skeleton

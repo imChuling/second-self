@@ -328,3 +328,105 @@ test("clear resets everything", () => {
     b.__test.advance(2000);
     assert.equal(b.__test.calls(1, "jump").length, 0);
 });
+
+test("set_samplerate: ignores non-numbers", () => {
+    const r = require("./load").load("ss_recall_logic.js");
+    r.set_samplerate("append");
+    assert.equal(r.sr, 44100);
+    r.set_samplerate(48000);
+    assert.equal(r.sr, 48000);
+});
+
+test("fx_params: one arc — mirror is dry, transformation adds smear, then shadow", () => {
+    const r = fresh();
+    const low = r.fx_params(0.1, 1), mid = r.fx_params(0.5, 1), high = r.fx_params(0.9, 1);
+    assert.deepEqual([low.smear, low.shadow, low.send, low.erode, low.dissolve], [0, 0, 0, 0, 0]);
+    assert.ok(mid.smear > 50 && mid.smear < 75, "mid smear " + mid.smear);
+    assert.ok(mid.shadow < 0.03, "shadow barely starts at 0.5: " + mid.shadow);
+    assert.ok(mid.send > 0.25 && mid.send < 0.35, "mid send " + mid.send);
+    assert.ok(high.smear > 130 && high.shadow > 0.5 && high.send > 0.45);
+    // 0.3-0.7 (where a performance spends most of its time) moves in graded steps
+    const s3 = r.fx_params(0.3, 1), s7 = r.fx_params(0.7, 1);
+    assert.ok(s3.smear > 5 && s3.smear < 25 && s3.send > 0.05, "0.3 already audible");
+    assert.ok(s7.smear > 100 && s7.shadow > 0.2 && s7.shadow < 0.35, "0.7 well into the arc");
+    // monotone in autonomy
+    let prev = r.fx_params(0, 1);
+    for (let a = 0.05; a <= 1.0001; a += 0.05) {
+        const p = r.fx_params(a, 1);
+        for (const k of ["smear", "shadow", "send", "erode", "dissolve"]) assert.ok(p[k] >= prev[k], k + " at " + a);
+        prev = p;
+    }
+});
+
+test("fx_params: depth 0 bypasses everything at any autonomy; depth scales linearly", () => {
+    const r = fresh();
+    for (const a of [0, 0.5, 1]) {
+        const p = r.fx_params(a, 0);
+        assert.deepEqual([p.smear, p.shadow, p.send, p.erode, p.dissolve], [0, 0, 0, 0, 0]);
+    }
+    const full = r.fx_params(0.9, 1), half = r.fx_params(0.9, 0.5);
+    assert.ok(Math.abs(half.smear - full.smear / 2) < 1e-9);
+    assert.ok(Math.abs(half.shadow - full.shadow / 2) < 1e-9);
+});
+
+test("playback sends fx params before jump/ramp and logs them", () => {
+    const r = fresh();
+    addSeg(r, "a", 0);
+    tick(r, 5, 0.9);
+    r.trigger_playback("a");
+    const sel = r.__test.calls(1).map(c => c.args[0]);
+    assert.deepEqual(sel, ["mute", "target", "gainL", "gainR", "smear", "shadow", "send", "erode", "dissolve", "jump", "ramp"]);
+    assert.deepEqual(r.__test.calls(1, "mute")[0].args, ["mute", 1, 0]);
+    const log = r.__test.last(2, "/ss/log/fx").args;
+    const p = r.fx_params(0.9, 1);
+    assert.deepEqual(log, ["/ss/log/fx", "a", 1, 1, p.smear, p.shadow, p.send, p.erode, p.dissolve]);
+});
+
+test("set_fx_depth 0: the voice gets zeros (ablation bypass); clamps and ignores non-numbers", () => {
+    const r = fresh();
+    addSeg(r, "a", 0);
+    tick(r, 5, 0.9);
+    r.set_fx_depth(0);
+    r.trigger_playback("a");
+    for (const k of ["smear", "shadow", "send", "erode", "dissolve"]) assert.equal(r.__test.last(1, k).args[1], 0);
+    r.set_fx_depth(3); assert.equal(r.FX_DEPTH, 1);
+    r.set_fx_depth("x"); assert.equal(r.FX_DEPTH, 1);
+});
+
+test("idle voices are muted: all at load, each one 60ms after its release fade", () => {
+    const r = load("ss_recall_logic.js");
+    r.loadbang();
+    assert.deepEqual(r.__test.last(1, "mute").args, ["mute", 0, 1]);
+    r.set_beat_sync(0);
+    addSeg(r, "a", 0);
+    r.__test.clearOut();
+    r.trigger_playback("a");                         // 500ms segment
+    assert.deepEqual(r.__test.calls(1, "mute").map(c => c.args), [["mute", 1, 0]]);
+    r.__test.advance(470);                            // release fade starts
+    assert.equal(r.__test.calls(1, "mute").length, 1);
+    r.__test.advance(60);
+    assert.deepEqual(r.__test.last(1, "mute").args, ["mute", 1, 1]);
+});
+
+test("a voice reused before its mute fires is not muted", () => {
+    const r = fresh();
+    for (let i = 0; i < 9; i++) addSeg(r, "s" + i, i * 1000);
+    for (let i = 0; i < 8; i++) r.trigger_playback("s" + i);   // all 8 voices
+    r.__test.advance(480);                                       // all released, mutes pending
+    r.trigger_playback("s8");                                    // round robin → voice 1 again
+    assert.equal(r.__test.last(1, "target").args[1], 1);
+    r.__test.clearOut();
+    r.__test.advance(100);                                       // the other 7 mute now
+    const muted = r.__test.calls(1, "mute").map(c => c.args[1]).sort();
+    assert.deepEqual(muted, [2, 3, 4, 5, 6, 7, 8]);
+    assert.equal(r.voice_active[0], true);
+});
+
+test("fx_params: erode and dissolve live in the upper arc only", () => {
+    const r = fresh();
+    const p3 = r.fx_params(0.3, 1), p5 = r.fx_params(0.5, 1), p7 = r.fx_params(0.7, 1), p9 = r.fx_params(0.9, 1);
+    assert.equal(p3.erode, 0); assert.equal(p5.dissolve, 0);
+    assert.ok(p5.erode > 0.05 && p5.erode < 0.25, "erode starts by 0.5: " + p5.erode);
+    assert.ok(p7.erode > 0.45 && p7.dissolve > 0.1 && p7.dissolve < 0.3);
+    assert.ok(p9.erode > 0.8 && p9.dissolve > 0.45);
+});

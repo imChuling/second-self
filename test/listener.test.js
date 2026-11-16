@@ -163,3 +163,30 @@ test("onset: the segment is announced before its analysis is triggered", () => {
     const bangAt = out.findIndex(o => o.outlet === 0 && o.args[0] === "bang");
     assert.ok(segAt >= 0 && bangAt > segAt);
 });
+
+test("set_samplerate: ignores adstatus menu messages, accepts a positive number", () => {
+    const l = fresh();
+    l.set_samplerate("append");
+    l.set_samplerate("clear");
+    l.set_samplerate(0);
+    assert.equal(l.sr, SR);
+    l.set_samplerate(48000);
+    assert.equal(l.sr, 48000);
+    assert.equal(l.buf_samps, 300 * 48000);
+});
+
+test("onset: each segment is split into a time-aligned transient buffer (ss_corpus_p)", () => {
+    const l = fresh();
+    l.onset(0.01);
+    const start = 0, len = Math.round(0.01 * BUF_SAMPS);
+    const four = l.__test.calls(4).map(c => c.args);
+    assert.deepEqual(four, [
+        ["comp", "deststartframe", start],
+        ["hpss", "startframe", start],
+        ["hpss", "numframes", len],
+        ["hpss", "bang"]
+    ]);
+    l.__test.clearOut();
+    l.onset(0.0005 + 0.01);                  // too short: no split either
+    assert.equal(l.__test.calls(4).length, 0);
+});

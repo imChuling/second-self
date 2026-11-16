@@ -64,20 +64,20 @@
 			{
 				"box": {
 					"maxclass": "newobj",
-					"text": "plugin~ 1",
+					"text": "plugin~",
 					"id": "obj-3",
 					"numinlets": 1,
-					"numoutlets": 1,
-					"outlettype": [ "signal" ],
+					"numoutlets": 2,
+					"outlettype": [ "signal", "signal" ],
 					"patching_rect": [ 30.0, 60.0, 65.0, 22.0 ]
 				}
 			},
 			{
 				"box": {
 					"maxclass": "newobj",
-					"text": "plugout~ 1",
+					"text": "plugout~",
 					"id": "obj-4",
-					"numinlets": 1,
+					"numinlets": 2,
 					"numoutlets": 0,
 					"patching_rect": [ 30.0, 400.0, 70.0, 22.0 ]
 				}
@@ -463,6 +463,12 @@
 				"patchline": {
 					"source": [ "obj-26", 0 ],
 					"destination": [ "obj-10", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-3", 1 ],
+					"destination": [ "obj-4", 1 ]
 				}
 			}
 		],

@@ -64,11 +64,11 @@
 			{
 				"box": {
 					"maxclass": "newobj",
-					"text": "plugin~ 1",
+					"text": "plugin~",
 					"id": "obj-3",
 					"numinlets": 1,
-					"numoutlets": 1,
-					"outlettype": [ "signal" ],
+					"numoutlets": 2,
+					"outlettype": [ "signal", "signal" ],
 					"patching_rect": [ 30.0, 60.0, 65.0, 22.0 ]
 				}
 			},
@@ -203,8 +203,8 @@
 					"text": "js ss_listener_logic.js @autowatch 1",
 					"id": "obj-16",
 					"numinlets": 1,
-					"numoutlets": 4,
-					"outlettype": [ "", "", "", "" ],
+					"numoutlets": 5,
+					"outlettype": [ "", "", "", "", "" ],
 					"patching_rect": [ 30.0, 320.0, 220.0, 22.0 ]
 				}
 			},
@@ -321,11 +321,11 @@
 			{
 				"box": {
 					"maxclass": "newobj",
-					"text": "plugout~ 1",
+					"text": "plugout~",
 					"id": "obj-26",
-					"numinlets": 1,
+					"numinlets": 2,
 					"numoutlets": 0,
-					"patching_rect": [ 30.0, 470.0, 70.0, 22.0 ]
+					"patching_rect": [ 30.0, 620.0, 70.0, 22.0 ]
 				}
 			},
 			{
@@ -424,6 +424,93 @@
 					"numinlets": 1,
 					"numoutlets": 0,
 					"patching_rect": [ 330.0, 185.0, 260.0, 33.0 ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "buffer~ ss_corpus_p 300000 1",
+					"id": "obj-41",
+					"numinlets": 1,
+					"numoutlets": 2,
+					"patching_rect": [ 630.0, 60.0, 212.0, 22.0 ],
+					"outlettype": [ "", "" ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "buffer~ _p_temp 1 1",
+					"id": "obj-42",
+					"numinlets": 1,
+					"numoutlets": 2,
+					"patching_rect": [ 630.0, 90.0, 149.0, 22.0 ],
+					"outlettype": [ "", "" ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "buffer~ _h_temp 1 1",
+					"id": "obj-43",
+					"numinlets": 1,
+					"numoutlets": 2,
+					"patching_rect": [ 630.0, 120.0, 149.0, 22.0 ],
+					"outlettype": [ "", "" ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "route hpss comp",
+					"id": "obj-44",
+					"numinlets": 3,
+					"numoutlets": 3,
+					"patching_rect": [ 250.0, 450.0, 121.0, 22.0 ],
+					"outlettype": [ "", "", "" ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "fluid.bufhpss~ @source ss_corpus @harmonic _h_temp @percussive _p_temp @blocking 1",
+					"id": "obj-45",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [ 250.0, 485.0, 470.0, 22.0 ],
+					"outlettype": [ "" ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "fluid.bufcompose~ @source _p_temp @destination ss_corpus_p @blocking 1",
+					"id": "obj-46",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [ 250.0, 545.0, 420.0, 22.0 ],
+					"outlettype": [ "" ]
+				}
+			},
+			{
+				"box": {
+					"maxclass": "comment",
+					"id": "obj-47",
+					"numinlets": 1,
+					"numoutlets": 0,
+					"patching_rect": [ 250.0, 575.0, 470.0, 33.0 ],
+					"text": "transient split per segment: percussive part → ss_corpus_p at the same frames (H + P = source, −79 dB); ss.recall's erode plays dry − k·P · [t b]: bufhpss~ reports 'buffer _h_temp', which would retarget bufcompose~"
+				}
+			},
+			{
+				"box": {
+					"maxclass": "newobj",
+					"text": "t b",
+					"id": "obj-48",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"outlettype": [ "bang" ],
+					"patching_rect": [ 250.0, 515.0, 28.0, 22.0 ]
 				}
 			}
 		],
@@ -556,7 +643,7 @@
 			},
 			{
 				"patchline": {
-					"source": [ "obj-31", 0 ],
+					"source": [ "obj-31", 1 ],
 					"destination": [ "obj-32", 0 ]
 				}
 			},
@@ -618,6 +705,42 @@
 				"patchline": {
 					"source": [ "obj-39", 0 ],
 					"destination": [ "obj-16", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-3", 1 ],
+					"destination": [ "obj-26", 1 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-16", 4 ],
+					"destination": [ "obj-44", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-44", 0 ],
+					"destination": [ "obj-45", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-44", 1 ],
+					"destination": [ "obj-46", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-45", 0 ],
+					"destination": [ "obj-48", 0 ]
+				}
+			},
+			{
+				"patchline": {
+					"source": [ "obj-48", 0 ],
+					"destination": [ "obj-46", 0 ]
 				}
 			}
 		],

@@ -26,10 +26,13 @@
             set_beat_sync <0|1>       (default 1: playback waits for the next beat)
             set_beat_timeout <ms>     (play anyway if no beat arrives; default 1500)
             set_samplerate <sr>
+            set_fx_depth <0.-1.>      (scales all five processes; 0 = bypass,
+                                       output identical to plain playback)
 
     Outlets:
         0 — to fluid.kdtree~: query messages
-        1 — playback: target / gainL / gainR / jump / ramp (to poly~ ss_voice)
+        1 — playback: mute <voice> <0|1> (poly~) · target / gainL / gainR /
+            smear / shadow / send / erode / dissolve / jump / ramp (to poly~ ss_voice)
         2 — to OSC: /ss/recall/*, /ss/memory/*, /ss/log/*
         3 — status: strategy <name>, match <id> <n>,
                     layers <origin> <recent> <immediate> <old>, available <n>
@@ -273,6 +276,7 @@ function init_voices() {
         voice_tasks.push(null);
     }
     voice_counter = 0;
+    outlet(1, "mute", 0, 1);       // 0 = every voice
 }
 
 function allocate_voice() {
@@ -289,9 +293,20 @@ function allocate_voice() {
 }
 
 // Fades the voice out just before the segment ends (the voice patch
-// ramps gains over 20ms) and frees it. Without this the voice would
+// ramps gains over 30ms at signal rate) and frees it. Without this the voice would
 // sit at the last sample value at full gain until it is reused.
 var VOICE_FADE_LEAD_MS = 30;
+
+// Once the 30ms fade is over the voice is muted (poly~ mute), so idle
+// voices cost no DSP; play_now unmutes it again.
+var VOICE_MUTE_AFTER_MS = 60;
+
+function make_muter(idx) {
+    return function() {
+        outlet(1, "mute", idx + 1, 1);
+        voice_tasks[idx] = null;
+    };
+}
 
 function make_releaser(idx) {
     return function() {
@@ -299,7 +314,9 @@ function make_releaser(idx) {
         outlet(1, "gainL", 0);
         outlet(1, "gainR", 0);
         voice_active[idx] = false;
-        voice_tasks[idx] = null;
+        var m = new Task(make_muter(idx));
+        m.schedule(VOICE_MUTE_AFTER_MS);
+        voice_tasks[idx] = m;
     };
 }
 
@@ -554,6 +571,58 @@ function set_beat_timeout(ms) {
     BEAT_TIMEOUT_MS = Math.max(0, ms);
 }
 
+// ── voice processing (the "sound family") ─────────────────────
+// One continuous arc driven by autonomy, scaled by FX_DEPTH:
+//   smear  — grain scatter (ms) around the playhead: the memory frays
+//   shadow — mix of an octave-down double; pitch classes are kept, so
+//            the harmony the kdtree matched is not changed
+//   send   — send into ss_reverb: the ghost moves away
+//   erode  — dry - k * P, P = the segment's percussive part (fluid.bufhpss~
+//            in ss.listener): consonants and breath fall away, the speaker
+//            becomes a timbre
+//   dissolve — send into ss_dissolve (pfft~: magnitudes slide, phases are
+//            re-drawn): the memory melts into its own spectrum
+// Mirror (low autonomy) is dry, close and unprocessed; transformation
+// (high autonomy) adds scatter, then the shadow. The curves are spread
+// so that 0.3-0.7, where a performance spends most of its time, moves
+// in graded steps. In ss_voice the grain cloud is mixed in at
+// wet = 0.8 * smear / 140 and fades in after each onset; the shadow
+// fades in over 350ms. Every term is 0 at depth 0, where ss_voice
+// passes plain play~ through unchanged.
+
+var FX_DEPTH      = 1.0;
+var SMEAR_MAX_MS  = 140;
+var SHADOW_MAX    = 0.55;
+var SEND_MAX      = 0.5;
+var ERODE_MAX     = 0.9;
+var DISSOLVE_MAX  = 0.6;
+
+function smoothstep(lo, hi, x) {
+    if (x <= lo) return 0;
+    if (x >= hi) return 1;
+    var t = (x - lo) / (hi - lo);
+    return t * t * (3 - 2 * t);
+}
+
+function fx_params(a, depth) {
+    a = Math.max(0, Math.min(1, a));
+    depth = Math.max(0, Math.min(1, depth));
+    return {
+        smear:  depth * SMEAR_MAX_MS * smoothstep(0.15, 0.9, a),
+        shadow: depth * SHADOW_MAX   * smoothstep(0.45, 0.95, a),
+        send:   depth * SEND_MAX     * smoothstep(0.1, 0.8, a),
+        erode:  depth * ERODE_MAX    * smoothstep(0.35, 0.95, a),
+        dissolve: depth * DISSOLVE_MAX * smoothstep(0.5, 1.0, a)
+    };
+}
+
+function set_fx_depth(v) {
+    if (typeof v !== "number") return;
+    FX_DEPTH = Math.max(0, Math.min(1, v));
+    outlet(3, "fx_depth", FX_DEPTH);
+    post("ss.recall: fx depth " + FX_DEPTH + "\n");
+}
+
 // ── playback ───────────────────────────────────────────────────
 //    outlet 1 → poly~ ss_voice:
 //      "target <n>"        → address voice n
@@ -576,6 +645,7 @@ function play_now(seg_id, waited_ms) {
         voice_tasks[voice_idx] = null;
     }
     voice_active[voice_idx] = true;
+    outlet(1, "mute", voice_idx + 1, 0);
 
     var start_ms = (seg.start / sr) * 1000;
     var dur_ms   = (seg.length / sr) * 1000;
@@ -597,6 +667,12 @@ function play_now(seg_id, waited_ms) {
     outlet(1, "target", voice_idx + 1);
     outlet(1, "gainL", gainL);
     outlet(1, "gainR", gainR);
+    var fx = fx_params(autonomy_level, FX_DEPTH);
+    outlet(1, "smear", fx.smear);
+    outlet(1, "shadow", fx.shadow);
+    outlet(1, "send", fx.send);
+    outlet(1, "erode", fx.erode);
+    outlet(1, "dissolve", fx.dissolve);
     outlet(1, "jump", start_ms);
     outlet(1, "ramp", end_ms, dur_ms);
 
@@ -608,6 +684,7 @@ function play_now(seg_id, waited_ms) {
     outlet(2, "/ss/recall/tension", tension);
     outlet(2, "/ss/recall/quantize", waited_ms);
     outlet(2, "/ss/log/recall", seg_id, STRATEGY, voice_idx + 1, autonomy_level, pan, dur_ms, tension, recall_source);
+    outlet(2, "/ss/log/fx", seg_id, voice_idx + 1, FX_DEPTH, fx.smear, fx.shadow, fx.send, fx.erode, fx.dissolve);
 
     var t = new Task(make_releaser(voice_idx));
     t.schedule(Math.max(0, dur_ms - VOICE_FADE_LEAD_MS));
@@ -724,7 +801,11 @@ function get_available_ids() {
 
 // ── utilities ──────────────────────────────────────────────────
 
-function set_samplerate(v) { sr = v; }
+// only a positive number is a rate (see ss_listener_logic.js)
+function set_samplerate(v) {
+    if (typeof v !== "number" || !(v > 0)) return;
+    sr = v;
+}
 
 function clear() {
     segments = {};
