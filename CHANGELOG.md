@@ -5,6 +5,45 @@ Each entry records **what changed**, **why**, and **where** it came from.
 
 ---
 
+## 2026-11-17 — Scope Decisions: Sound Only; "Leaving the Form" as the Timbral Arc
+
+**Source**: review of the whole project against the brief, after the engine first ran end to end in Max.
+
+- **Visual layer dropped.** The 2026-10-25 checkpoint passed with its precondition (engine running + one rehearsal recording) unmet and `ss.visual` not started. The piece is a sound-only double: it has a place in the room and a voice, not a body. Brief, paper skeleton, research notes, README and conventions revised; the "audiovisual double" element of the novelty claim has to be re-checked as "vocal double" before it is asserted again.
+- **Boundary for sound design restated.** "It only selects, it never makes" became: everything that sounds is driven by the voice recorded that night or by the chords being played. Resynthesis is allowed as long as the result is still recognizably the same voice (离形得似). The arc removes one layer of form per act: words, then the body of the voice, then the voice itself.
+- **Recall behaviour.** Act 1 is a mirror strategy, not random; random is the ablation control only. The ghost continues the chord progression that was played instead of jumping to the harmonically farthest phrase by default; proactive recalls are no longer evenly spaced; the ghost holds a stable position that moves to one side with autonomy.
+- **Citations checked.** Xiao Ying's "以化为本、以游为道" is his own wording (abstract of 《庄子美学辨正》, 《文学评论》 2023 no. 5). The sentence attributed to Yang Lihua is Wang Yubin's paraphrase of him (《中国社会科学报》, 2024-07-10) and must be cited as such.
+
+## 2026-11-17 — Audit: The Four-Act Arc Was Not Anchored to the Performance
+
+**Source**: line-by-line read of the three logic files against the brief.
+
+- **Act clocks ran from device load.** Time thresholds and the silence ratio counted the minutes between loading the Live Set and singing, so the acts could race through; and since acts only move forward, a second take stayed in act 4. `ss.listener` `start` now sends `clear`; `ss.autonomy` resets every clock and counter and returns to act 1.
+- **"Density" was an averaged peak amplitude**, so every density threshold scaled with mic gain: a normally loud voice could not reach act 3. It is now the share of the last 2s with voice.
+- **Phrases longer than 4s were truncated**, dropping everything sung after the first 4s of a held note or legato line. They are now cut into consecutive segments, silent pieces skipped; analysis is queued one segment at a time.
+- **Act 1 was running the harmony strategy**: the act-to-strategy mapping was only applied when the act changed, never at load.
+- **A manually chosen strategy was overwritten at the next act change**, which made a fixed-condition ablation run impossible. `strategy <x>` now pins; `strategy auto` releases.
+- **Conflict penalty scaled with how loud a phrase was sung** (raw chroma magnitudes). The candidate chroma is normalized; the penalty is 0..1.
+- **Layering.** One phrase per chord could not build the wall act 3 calls for; a harmony query now brings back up to three compatible phrases from autonomy 0.4.
+- **Logs.** Random fallbacks of the harmony query and extra layers are labelled; source and strategy are fixed when a recall is queued. `tools/osc_logger.py` now records every `/ss/log/*` address.
+- **Tests.** `test/patches.test.js` checks the patches themselves offline.
+
+## 2026-11-11 to 2026-11-16 — First Real Runs in Max; Voice Processing
+
+**Source**: loading the actual device files in Max 9 and driving them with a recorded voice.
+
+- **The ghost was silent**: `line 5` in `ss_voice` output integers, truncating every gain below 1 to 0. Now `line 0. 5`, later replaced by signal-rate ramps.
+- **At most one slice per song**: `fluid.onsetslice~ @minslicelength` is in hops, not samples.
+- **`knearest` prefix ranked as a segment id**: `route knearest` added after `fluid.kdtree~`.
+- **Sample rate never set**: `adstatus sr` sends the number from its right outlet.
+- **Right channel dropped**: `plugin~`/`plugout~` take no channel argument in Max for Live.
+- **Last phrase lost on stop**; **second take reused segment ids**. Both fixed in `ss.listener`.
+- **Voice processing** added as visible MSP patching, driven by autonomy and bypassed sample-exactly at depth 0: grain cloud, octave shadow, erosion of the percussive part (per-segment HPSS), shared feedback-delay-network reverb, shared spectral dissolve.
+
+Not yet done: a run inside Live, and a run with the performer's own voice.
+
+---
+
 ## 2026-10-14 — Full-Implementation Audit: Three Patch-Level Show-Stoppers
 
 **Source**: Line-by-line review of every patch connection, the voice abstraction and the logger, checked against the Max 8 reference, the Max js reference and the FluCoMa help patch. The offline tests could not have caught any of these — they are wiring and runtime-environment errors.

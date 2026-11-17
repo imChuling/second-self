@@ -1,6 +1,6 @@
 # Second Self: Learning to Leave
 
-A live performance for a singer and a "ghost" assembled, during the song, from their own recorded voice and silhouette.
+A live performance for a singer and a "ghost" assembled, during the song, from their own recorded voice. Sound only: the ghost has a place in the room and a voice that is gradually abstracted, but no image.
 
 Three Max for Live devices, no neural inference, no discrete GPU (M2 MacBook Air).
 
@@ -12,7 +12,6 @@ Three Max for Live devices, no neural inference, no discrete GPU (M2 MacBook Air
 - MIDI keyboard (chord input to ss.recall)
 - Python 3 + `python-osc` (event logging: `pip install python-osc`)
 - Node.js 18+ (only for running the offline tests)
-- Jitter (bundled with Max) — planned visual layer, see `docs/`
 
 ### FluCoMa
 
@@ -102,7 +101,6 @@ MIDI ──► [ss.recall]   chord → chroma → TIV → kdtree k=5 → conflic
                        memory layers: immediate / origin / recent / old, gated by act + autonomy
                        proactive recall in acts 3–4; associative jump at autonomy > 0.6
 All devices ──► OSC 127.0.0.1:9000 ──► tools/osc_logger.py
-Camera ──► [ss.visual] (Jitter, planned — gated by the 2026-10-25 checkpoint, see docs/)
 ```
 
 ## File structure

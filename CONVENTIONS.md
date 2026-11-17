@@ -1,13 +1,14 @@
 # Second Self — Project Conventions
 
 ## What This Is
-A live performance: singer + a "ghost" assembled during the song from their own recorded voice and silhouette. Three M4L audio devices + one planned Jitter visual device. No discrete GPU, no neural inference (M2 MacBook Air). Do not describe this project as "mixed reality" — silhouette projection is not MR.
+A live performance: singer + a "ghost" assembled during the song from their own recorded voice. Three M4L audio devices. Sound only — the visual layer (silhouette projection in Jitter) was dropped on 2026-11-17; do not plan for it or describe the piece as audiovisual or "mixed reality". No discrete GPU, no neural inference (M2 MacBook Air).
+
+Boundary for all sound design: **everything that sounds is driven by the voice recorded that night or by the chords being played** — transformation and resynthesis are allowed as long as the result is still recognizably the same voice; no pre-made samples, no unrelated synthesis, no generated material. The timbral arc removes one layer of form per act (words → body → the voice itself; 离形得似).
 
 ## Code Layout
 - `m4l/` — flat on purpose: Max resolves `js <file>` and `poly~ <abstraction>` relative to the device, so logic files stay next to their patches.
   - `ss.<name>.maxpat` = M4L device, `ss_<name>_logic.js` = its logic, `ss_<name>.maxpat` = abstraction used by `ss.recall`: `ss_voice` (`poly~ ss_voice 8`; MC patch: `[p sources]` with `[p body_cloud]`/`[p shadow_cloud]` → `[p mix]` → `[p output]`), `ss_reverb` (`poly~ ss_reverb 1`, MSP feedback delay network), `ss_dissolve` (`pfft~ ss_dissolve 2048 4`). All visible MSP patching — no `gen~`.
   - `ss.listener` (Audio Effect), `ss.autonomy` (Audio Effect), `ss.recall` (**Instrument** — it takes MIDI, so it must sit on a MIDI track).
-  - Planned: `ss.visual` (Jitter), gated by the 2026-10-25 checkpoint; receives `ss_segment`, no OSC hop.
 - `test/` — node test suite. `max_stub.js` fakes the Max globals, `load.js` runs a logic file in a `vm` context. `patches.test.js` checks the `.maxpat` files themselves (valid JSON, patchcords in range, referenced files present, every message wired into a `js` has a function, no `gen~`). Run `node --test 'test/*.test.js'` after any JS **or patch** change.
 - `docs/` — project brief, research notes, NIME skeleton.
 - `tools/osc_logger.py` — OSC → CSV.
@@ -156,5 +157,5 @@ One continuous arc driven by autonomy, always reading the singer's own recording
 ## Key Principles
 - Song-first: engineering serves the 3-5 minute piece, not the other way around.
 - Anti-looper: if a looper could do it, redesign.
-- No discrete GPU, no neural inference. Jitter rendering on the integrated GPU is fine; never write "entirely on CPU".
+- No discrete GPU, no neural inference.
 - Vear Type 5-6 boundary: autonomous decisions via rules, not learning.
