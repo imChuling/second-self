@@ -5,6 +5,25 @@ Each entry records **what changed**, **why**, and **where** it came from.
 
 ---
 
+## 2026-11-17 — Voice Arc Rebuilt Around "Leaving the Form"; the Ghost Continues the Progression
+
+**Source**: full-chain runs in standalone Max 9.0.9 with the real device files, driven through the logic files, including a 4.6-minute run through all four acts.
+
+- **One thing leaves per act.** I mirror (a faint double); II the words (`erode`); III the body — a **chroma sieve** (`ss_sieve`, `pfft~` 4096) passes only the spectrum on the pitch classes of the chord being played, so the chord decides how the ghost sounds as well as which phrase returns; IV the voice itself — a pure-tone double driven by the recalled recording's pitch and loudness. Grain scatter and reverb remain as support.
+- **Removed**: octave shadow, spectral dissolve, freeze, comb and `reson~` resonators (see the conventions for why).
+- **The ghost on its own**: continues the last eight chords she played at her own pace instead of jumping to the farthest harmony (now a 15% exception); proactive recalls are irregularly spaced and more frequent the longer she is silent; one stable position that moves to a side with autonomy.
+- **Ablation mode**: `ablation <r|a|h|off>` and `/ss/log/config`.
+- **Bugs found on the way**:
+  - `mute 0 1` on `poly~` locked every voice muted — the previous device would never have sounded in Live. Voices are now muted one by one.
+  - A recall could play a segment whose percussive split was not finished, subtracting an older take's transients. The listener now sends `seg_ready`; recall waits for it.
+  - `fluid.bufhpss~` blocked Max for ~60ms per 4s segment; it now runs non-blocking inside the analysis queue.
+  - `[*]` without an argument is integer math; `fluid.loudness~` gives −inf on silence; stolen voices clicked (now faded for 5ms first).
+- **Output limiter** (`[p master]`), 8-minute buffer, REC as a `live.toggle`.
+- **Measured**: depth 0 is sample-identical to plain playback; 8 voices at full processing about 36% CPU, a typical act 3 about 30%; no drift and no single-sample discontinuities over the long run. Act 3 keeps a 0.91 envelope correlation with the dry voice.
+- **Weakest point**: act 4 is not yet one clean line (a single clear pitch in 28–38% of sung frames), and all tests used one 16-second sample, so recalls repeat audibly. It needs a real song and the performer's own voice.
+
+Not yet done: a run inside Live.
+
 ## 2026-11-17 — Scope Decisions: Sound Only; "Leaving the Form" as the Timbral Arc
 
 **Source**: review of the whole project against the brief, after the engine first ran end to end in Max.

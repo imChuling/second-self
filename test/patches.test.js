@@ -117,3 +117,14 @@ test("every message a device sends straight into its js has a function there", (
         });
     });
 });
+
+// Pd objects that look plausible in a Max patch but do not exist there:
+// Max loads them as broken boxes (found once: a [spigot] in the pitch gate)
+test("no Pd-only objects", () => {
+    const PD = new Set(["spigot", "moses", "osc~", "lop~", "hip~", "bp~", "vcf~", "tabread~", "tabread4~", "vline~", "metro~", "env~", "expr~"]);
+    for (const f of PATCHES) for (const b of boxes(f)) {
+        if (b.maxclass !== "newobj") continue;
+        const name = (b.text || "").split(/\s+/)[0];
+        assert.ok(!PD.has(name), f + ": [" + b.text + "] is a Pd object");
+    }
+});

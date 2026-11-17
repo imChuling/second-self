@@ -190,13 +190,13 @@ test("analysis_done: chroma flux is nonzero when frames change", () => {
     assert.ok(Math.abs(d[6] - Math.SQRT2) < 1e-12);
 });
 
-test("analysis_done: empty chroma buffer is skipped without output", () => {
+test("analysis_done: empty chroma buffer is skipped without analysis output (the audio is still ready)", () => {
     const l = fresh();
     l.onset(P(3)); done(l); l.onset(P(6));
     l.__test.resizeBuffer("_chroma_temp", 1, 0);
     l.__test.clearOut();
     done(l);
-    assert.equal(l.__test.out.length, 0);
+    assert.deepEqual(l.__test.out.map(o => o.args[0]), ["seg_ready"]);
 });
 
 test("stop: the phrase since the last onset becomes a final segment", () => {
@@ -270,4 +270,18 @@ test("onset: each segment is split into a time-aligned transient buffer (ss_corp
     l.__test.clearOut();
     l.onset(P(3.15));                  // too short: no split either
     assert.equal(l.__test.calls(4).length, 0);
+});
+
+test("seg_ready: sent once both analyses are in, with p_ok 0 after a split timeout", () => {
+    const l = fresh();
+    l.onset(P(3));
+    l.onset(P(6));
+    fillChroma(l, [chroma([0, 4, 7])]);
+    l.analysis_done();
+    assert.equal(l.__test.calls(1, "seg_ready").length, 0, "not before the split");
+    l.hpss_done();
+    assert.deepEqual(Array.from(l.__test.last(1, "seg_ready").args), ["seg_ready", "seg_1", 1]);
+    l.analysis_done();
+    l.__test.advance(3100);                                   // split never answers
+    assert.deepEqual(Array.from(l.__test.last(1, "seg_ready").args), ["seg_ready", "seg_2", 0]);
 });

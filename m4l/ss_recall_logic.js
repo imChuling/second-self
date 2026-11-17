@@ -21,6 +21,7 @@
             act <1-4>                 (from ss.autonomy, for availability filtering)
             segment <id> <start> <len> <ts>  (from ss.listener)
             seg_chroma <id> <c0..c11>         (from ss.listener, raw chroma)
+            seg_ready <id> <p_ok>     (from ss.listener: analysed, may be played)
             seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>
             onset_notify <count>      (on the ss_segment bus — ignored here)
             recall_result <id>        (from fluid.kdtree~ query result)
@@ -30,18 +31,26 @@
             set_samplerate <sr>
             set_max_layers <1-4>      (how many compatible phrases one chord may
                                        bring back at once; default 3, 1 = off)
-            set_fx_depth <0.-1.>      (scales all five processes; 0 = bypass,
+            set_fx_depth <0.-1.>      (scales every process of the arc; 0 = bypass,
                                        output identical to plain playback)
+            set_side <-1|1>           (the side the ghost stands on; otherwise
+                                       drawn once per take)
+            set_proactive <0|1>       (proactive recall and the ghost's own
+                                       progression; default 1)
+            ablation <r|a|h|off>      (one switch per condition: strategy pinned,
+                                       processing 0, one layer, no proactive,
+                                       centred, no random gain; off restores)
 
     Outlets:
         0 — to fluid.kdtree~: query messages
         1 — playback: mute <voice> <0|1> (poly~) · target / gainL / gainR /
-            smear / shadow / send / erode / dissolve / jump / ramp (to poly~ ss_voice)
+            mgainL / mgainR / mirror / erode / ring / ghost / smear / send /
+            jump / ramp (to poly~ ss_voice)
         2 — to OSC: /ss/recall/*, /ss/memory/*, /ss/log/*
         3 — status: strategy <name>, match <id> <n>,
                     layers <origin> <recent> <immediate> <old>, available <n>,
-                    ring_delay/ring_fb/ring_gain <8 values> → ss_resonance
-                    (the chord-tuned comb bank on the ring bus)
+                    sieve <pc bitmask> (the chroma sieve was rewritten; the mask
+                    itself goes straight into buffer~ ss_chroma_sieve)
 */
 
 autowatch = 1;
@@ -131,6 +140,16 @@ function seg_chroma() {
 
 function onset_notify() {}
 
+// ss.listener: both analyses of this segment are in. Until then it is not
+// played — its percussive part (erode) may not be written yet. p_ok 0:
+// the split timed out, so this segment is played without erode.
+function seg_ready(id, p_ok) {
+    var seg = segments[id];
+    if (!seg) return;
+    seg.ready = true;
+    seg.p_ok = p_ok !== 0;
+}
+
 function seg_desc() {
     var args = arrayfromargs(arguments);
     if (args.length < 7) return;
@@ -198,18 +217,124 @@ function compute_tension(seg_id) {
 // counted as a harmony-aware one.
 var recall_source = "chord";
 var last_chord_ms = 0;
-var last_proactive_ms = 0;
 var PROACTIVE_SILENCE_MS = 3000;
-var PROACTIVE_INTERVAL_MS = 2000;
+var proactive_on = true;           // set_proactive 0/1 (ablation turns it off)
+
+// ── the chord progression, and the ghost carrying it on ─────────
+// Every chord she plays is remembered (repeats of the same chord are
+// not). When her hands rest, the ghost has a chord of its own: it walks
+// on through the last few chords she played, in her order, looping, at
+// the pace she was changing them. Its recalls then follow that chord,
+// and so does the chroma sieve (ss_sieve) — one source of harmony,
+// hers while she plays, the ghost's when she stops. When she plays
+// again it follows her at once, and later continues from her new chord.
+
+var progression = [];              // [{ pcs: [..], chroma: [12], ms }]
+var PROG_MAX = 16;
+var PROG_WINDOW = 8;               // the ghost loops through the last 8 chords
+var PROG_STEP_MIN_MS = 1000;
+var PROG_STEP_MAX_MS = 8000;
+var ghost_pos = -1;                // index into the window, -1 = following her
+var ghost_next_ms = 0;
+var current_pcs = null;            // the chord in force: hers, or the ghost's
+
+function pcs_key(pcs) { return pcs ? pcs.slice().sort(function(x, y) { return x - y; }).join(",") : ""; }
+function pcs_bits(pcs) {
+    var b = 0;
+    for (var i = 0; i < pcs.length; i++) b |= (1 << pcs[i]);
+    return b;
+}
+
+function remember_chord(pcs, chroma) {
+    current_pcs = pcs;
+    ghost_pos = -1;
+    var last = progression.length ? progression[progression.length - 1] : null;
+    if (last && pcs_key(last.pcs) === pcs_key(pcs)) return;
+    progression.push({ pcs: pcs, chroma: chroma, ms: elapsed_ms });
+    if (progression.length > PROG_MAX) progression.shift();
+    outlet(2, "/ss/log/progression", elapsed_ms, progression.length, pcs_bits(pcs), "performer");
+}
+
+function prog_window() {
+    return progression.slice(Math.max(0, progression.length - PROG_WINDOW));
+}
+
+// her pace: the median gap between the chords of the window
+function prog_step_ms() {
+    var w = prog_window();
+    var gaps = [];
+    for (var i = 1; i < w.length; i++) gaps.push(w[i].ms - w[i - 1].ms);
+    if (!gaps.length) return 4000;
+    gaps.sort(function(x, y) { return x - y; });
+    var m = gaps.length % 2 ? gaps[(gaps.length - 1) / 2] : 0.5 * (gaps[gaps.length / 2 - 1] + gaps[gaps.length / 2]);
+    return Math.max(PROG_STEP_MIN_MS, Math.min(PROG_STEP_MAX_MS, m));
+}
+
+function set_query_chroma(chroma) {
+    last_query_chroma = chroma;
+    last_query_tiv = chroma_to_tiv(chroma);
+}
+
+// one step of the ghost's own progression
+function ghost_step() {
+    var w = prog_window();
+    if (!w.length) return;
+    ghost_pos = (ghost_pos < 0 ? w.length : ghost_pos + 1) % w.length;
+    var c = w[ghost_pos];
+    current_pcs = c.pcs;
+    set_query_chroma(c.chroma);
+    outlet(2, "/ss/log/progression", elapsed_ms, ghost_pos + 1, pcs_bits(c.pcs), "ghost");
+    var fx = fx_params(autonomy_level, FX_DEPTH);
+    if (fx.ring > 0) send_ring(current_pcs, autonomy_level);
+}
+
+// ── proactive recall: irregular, and more forthcoming the longer she rests
+// Not a fixed clock: after each proactive recall the next gap is drawn
+// again — shorter at higher autonomy, shorter the longer the silence
+// ("留白越久，它越主动"), scattered by ×0.6–1.5, and now and then a
+// turn is left empty so it breathes. Recalls still wait for the beat.
+
+var PROACTIVE_BASE_MS  = 4000;
+var PROACTIVE_RANGE_MS = 2500;
+var PROACTIVE_REST_P   = 0.15;
+var ASSOC_P            = 0.15;     // the occasional far leap (物化), autonomy > 0.6
+var next_proactive_ms  = 0;
+var LINE_FROM          = 0.85;
+var LINE_OVERLAP_MS    = 300;
+var line_end_ms        = 0;    // end of the last phrase the ghost sang on its own
+
+function proactive_gap_ms(a, silence_ms) {
+    var base = PROACTIVE_BASE_MS - PROACTIVE_RANGE_MS * a;
+    var longer = Math.min(1, Math.max(0, (silence_ms - PROACTIVE_SILENCE_MS) / 20000));
+    return base * (1 - 0.4 * longer) * (0.6 + 0.9 * Math.random());
+}
+
+function set_proactive(v) {
+    proactive_on = v > 0;
+    post("ss.recall: proactive " + (proactive_on ? "on" : "off") + "\n");
+}
+
+function proactive_tick() {
+    var silence = elapsed_ms - last_chord_ms;
+    if (silence <= PROACTIVE_SILENCE_MS) return;
+    // the ghost's progression moves at her pace, whether or not it sings
+    if (ghost_pos < 0) ghost_next_ms = last_chord_ms + prog_step_ms();
+    while (elapsed_ms >= ghost_next_ms) {
+        ghost_step();
+        ghost_next_ms += prog_step_ms();
+    }
+    if (elapsed_ms < next_proactive_ms) return;
+    next_proactive_ms = elapsed_ms + proactive_gap_ms(autonomy_level, silence);
+    // Act 4 is one line: the next phrase waits until this one is nearly over
+    if (autonomy_level >= LINE_FROM) next_proactive_ms = Math.max(next_proactive_ms, line_end_ms - LINE_OVERLAP_MS);
+    if (Math.random() < PROACTIVE_REST_P) return;          // a rest
+    attempt_proactive();
+}
 
 function attempt_proactive() {
-    if (elapsed_ms - last_proactive_ms < PROACTIVE_INTERVAL_MS) return;
     if (seg_count < 2) return;
-    last_proactive_ms = elapsed_ms;
 
-    // at high autonomy with a recent recall, try associative jump
-    // to the harmonically most distant available segment — 物化
-    if (autonomy_level > 0.6 && last_recalled_id !== null) {
+    if (autonomy_level > 0.6 && last_recalled_id !== null && Math.random() < ASSOC_P) {
         var jump_target = find_associative_target(last_recalled_id);
         if (jump_target !== null) {
             recall_source = "assoc";
@@ -421,7 +546,8 @@ function on_chord_ready() {
     if (seg_count < 2) return;
     last_chord_ms = elapsed_ms;
     recall_source = "chord";
-    ring_pcs = chord_pcs(notes);   // the resonance follows the chord played, whatever the strategy
+    next_proactive_ms = 0;
+    remember_chord(chord_pcs(notes), midi_to_chroma(notes));   // whatever the strategy
 
     if (STRATEGY === "m") {
         do_mirror_recall();
@@ -438,10 +564,8 @@ function on_chord_ready() {
 
 function do_harmony_recall(notes) {
     var chroma = midi_to_chroma(notes || NOTE_HOLD);
-    last_query_chroma = chroma;
-
-    var tiv = chroma_to_tiv(chroma);
-    last_query_tiv = tiv;
+    set_query_chroma(chroma);
+    var tiv = last_query_tiv;
 
     if (!query_buf) query_buf = new Buffer("_query_chroma");
     for (var i = 0; i < 12; i++) {
@@ -520,10 +644,14 @@ function do_age_recall() {
 
 var MAX_LAYERS = 3;
 
+// In Act 4 the wall thins out again: two layers from 0.85, and from 0.88
+// one — the departure ends as a single line.
 function layers_for(a) {
     var n = 1;
     if (a >= 0.4) n = 2;
     if (a >= 0.6) n = 3;
+    if (a >= 0.85) n = 2;
+    if (a >= 0.88) n = 1;
     return Math.max(1, Math.min(MAX_LAYERS, n));
 }
 
@@ -531,6 +659,7 @@ function set_max_layers(v) {
     if (typeof v !== "number") return;
     MAX_LAYERS = Math.max(1, Math.min(4, Math.round(v)));
     post("ss.recall: max layers " + MAX_LAYERS + "\n");
+    log_config();
 }
 
 // ── kdtree result handling ─────────────────────────────────────
@@ -673,55 +802,51 @@ function set_beat_sync(v) {
     beat_sync = v > 0;
     if (!beat_sync) flush_pending();
     post("ss.recall: beat sync " + (beat_sync ? "on" : "off") + "\n");
+    log_config();
 }
 
 function set_beat_timeout(ms) {
     BEAT_TIMEOUT_MS = Math.max(0, ms);
 }
 
-// ── voice processing (the "sound family") ─────────────────────
-// One continuous arc driven by autonomy, scaled by FX_DEPTH. Everything
-// that sounds is the singer's own recording, or is tuned / driven by it
-// (her pitch and loudness, her chord). Each act has its own protagonist,
-// and what leads in one act gives way in the next:
+// ── voice processing: 逐层离形 ─────────────────────────────────
+// One rule for the whole arc: each act takes one thing away from the
+// ghost's voice, and what is left is still recognisably hers.
 //
-//   Act 1 Mirror (a ~0.1)    mirror — a double of the voice on the opposite
-//                            side, 12ms behind and drifting further behind
-//                            (≈ −8 cents) over the phrase: the mirror is
-//                            already a little late.
-//   Act 2 Trace (a ~0.3)     the lag grows into an echo (≈120ms) with a
-//                            second footprint (trail); smear — the body
-//                            cloud frays the phrase; the ghost steps aside.
-//   Act 3 Wall (a ~0.6)      ring — the voices excite a comb bank tuned to
-//                            the chord being played (ss_resonance): the
-//                            harmony that chose the phrase now also makes
-//                            it ring; shadow (octave below), erode, layers
-//                            spread across the field.
-//   Act 4 Departure (a ~0.9) ghost — a pure-tone double that follows her
-//                            pitch and loudness (fluid.pitch~/loudness~ on
-//                            the recording): the words fall away, the
-//                            melody stays (离形得似); freeze — each phrase's
-//                            ending is held in ss_freeze and decays over
-//                            seconds, so the endings pile up into a held
-//                            chord of her voice; dissolve; air (distance
-//                            low-pass); the ghost walks away to the side.
+//   Act 1 Mirror (a ~0.1)    nothing taken. The recording as it was, with
+//                            a faint, darker double (mirror) 22ms behind on the
+//                            other side, drifting ~8 cents flat.
+//   Act 2 Trace (a ~0.3)     the words are taken. erode subtracts the
+//                            phrase's percussive part (consonants, breath
+//                            noise): a voice without its words.
+//   Act 3 Wall (a ~0.6)      the body is taken. ring sends the voice into
+//                            comb filters tuned to the chord being played
+//                            and withdraws its direct sound by
+//                            sqrt(1 - ring^2): only what of her voice lies
+//                            on the chord's harmonics is left, with her
+//                            formants still on it.
+//   Act 4 Departure (a ~0.9) the voice itself is taken. ghost replaces it
+//                            by a pure tone that sings her pitch, at her
+//                            loudness, breathing where she breathed
+//                            (fluid.pitch~ / fluid.loudness~ on the
+//                            recording): the melody's outline remains.
 //
-// v3 terms (smear, shadow, send, erode, dissolve) keep their meaning; the
-// cloud and the shadow now give way in Act 4. Every term is 0 at depth 0,
-// where ss_voice passes plain play~ through unchanged.
+// Each step stays when the next one comes (the words do not return), and
+// each lead fades in over a span of autonomy, so the acts blend. At the
+// top of the arc the ghost replaces the voice entirely, the chord's ring
+// has gone and the room has shrunk to a third: what is left is one line.
+// Background only, kept small: smear (a light fray, Act 2) and send (the
+// room). The v3 dissolve (random-phase spectral smear) is gone: in Act 4 it
+// put noise exactly where the line should be clean. Every term is 0 at
+// depth 0, where ss_voice passes plain play~ through unchanged.
 
 var FX_DEPTH      = 1.0;
-var SMEAR_MAX_MS  = 140;
-var SHADOW_MAX    = 0.55;
-var SEND_MAX      = 0.5;
+var MIRROR_MAX    = 0.35;
 var ERODE_MAX     = 0.9;
-var DISSOLVE_MAX  = 0.6;
-var MIRROR_MAX    = 0.55;
-var TRAIL_MAX     = 0.45;
-var RING_MAX      = 0.8;
-var GHOST_MAX     = 0.5;
-var FREEZE_MAX    = 0.7;
-var AIR_MAX       = 0.8;
+var RING_MAX      = 0.85;
+var GHOST_MAX     = 1.0;
+var SMEAR_MAX_MS  = 45;
+var SEND_MAX      = 0.35;
 
 function smoothstep(lo, hi, x) {
     if (x <= lo) return 0;
@@ -733,21 +858,13 @@ function smoothstep(lo, hi, x) {
 function fx_params(a, depth) {
     a = Math.max(0, Math.min(1, a));
     depth = Math.max(0, Math.min(1, depth));
-    var leave  = smoothstep(0.85, 1.0, a);           // Act 4: earlier leads give way
-    var unmirror = 1 - smoothstep(0.45, 0.65, a);     // the double belongs to Acts 1-2
     return {
-        smear:  depth * SMEAR_MAX_MS * smoothstep(0.15, 0.9, a) * (1 - 0.5 * leave),
-        shadow: depth * SHADOW_MAX   * smoothstep(0.45, 0.95, a) * (1 - 0.4 * leave),
-        send:   depth * SEND_MAX     * smoothstep(0.1, 0.8, a),
-        erode:  depth * ERODE_MAX    * smoothstep(0.35, 0.95, a),
-        dissolve: depth * DISSOLVE_MAX * smoothstep(0.5, 1.0, a),
-        mirror: depth * MIRROR_MAX * unmirror,
-        lag:    12 + 110 * smoothstep(0.12, 0.42, a),
-        trail:  depth * TRAIL_MAX * smoothstep(0.2, 0.45, a) * unmirror,
-        ring:   depth * RING_MAX * smoothstep(0.35, 0.7, a) * (1 - 0.6 * leave),
-        ghost:  depth * GHOST_MAX * smoothstep(0.7, 0.95, a),
-        freeze: depth * FREEZE_MAX * smoothstep(0.65, 0.95, a),
-        air:    depth * AIR_MAX * smoothstep(0.75, 1.0, a)
+        mirror:   depth * MIRROR_MAX * (1 - smoothstep(0.15, 0.45, a)),
+        erode:    depth * ERODE_MAX  * smoothstep(0.15, 0.45, a),
+        ring:     depth * RING_MAX   * smoothstep(0.4, 0.7, a) * (1 - smoothstep(0.75, 1.0, a)),
+        ghost:    depth * GHOST_MAX  * smoothstep(0.7, 0.95, a),
+        smear:    depth * SMEAR_MAX_MS * smoothstep(0.2, 0.4, a) * (1 - smoothstep(0.5, 0.65, a)),
+        send:     depth * SEND_MAX   * smoothstep(0.1, 0.8, a) * (1 - 0.7 * smoothstep(0.82, 1.0, a))
     };
 }
 
@@ -756,27 +873,50 @@ function set_fx_depth(v) {
     FX_DEPTH = Math.max(0, Math.min(1, v));
     outlet(3, "fx_depth", FX_DEPTH);
     post("ss.recall: fx depth " + FX_DEPTH + "\n");
+    log_config();
 }
 
-// ── space: where the ghost stands ─────────────────────────────
-// Act 1 at the singer's side (centre), Act 2 a step aside to SIDE, Act 3
-// back around her as a wall — layers spread left and right of the main
-// recall — and Act 4 away to the far SIDE, each phrase drifting further
-// out and fading a little while it plays. At depth 0 placement is the v3
-// random spread, so ablation runs see the same space in every condition.
+// ── where the ghost stands ─────────────────────────────────────
+// Another person standing elsewhere: one place, not a scatter. Close to
+// the singer at low autonomy, then steadily off to one side (SIDE, drawn
+// once per take, or set with set_side). Each recall only moves ±0.04
+// around it. In Act 3 the extra layers stand either side of it, a choir
+// around the one voice; in Act 4 they gather on its side.
 
 var SIDE = 1;                          // +1 right, -1 left
-var LAYER_OFFSETS = [0, 0.5, -0.5, 0.25];
+var side_pinned = false;
+var POS_SPREAD = 0.35;
+var POS_JITTER = 0.04;
+var WALL_WIDTH = 0.3;
+var LAYER_SIGNS = [0, 1, -1, 0.5];
 
 function set_side(v) {
     if (typeof v !== "number" || v === 0) return;
     SIDE = v > 0 ? 1 : -1;
+    side_pinned = true;
+}
+
+function ghost_position(a) {
+    return 0.5 + SIDE * POS_SPREAD * smoothstep(0.1, 0.8, a);
+}
+
+function placement(a, layer, n) {
+    if (ablation_mode !== "off") return { pan: 0.5 };
+    var home = ghost_position(a);
+    var leave = smoothstep(0.8, 0.95, a);
+    var wall = WALL_WIDTH * smoothstep(0.45, 0.6, a) * (1 - leave);
+    var off = 0;
+    if (n > 1 && layer > 0) {
+        var k = Math.min(layer, LAYER_SIGNS.length - 1);
+        off = LAYER_SIGNS[k] * wall + SIDE * 0.05 * layer * leave;
+    }
+    var jitter = (Math.random() * 2 - 1) * POS_JITTER;
+    return { pan: Math.max(0.05, Math.min(0.95, home + off + jitter)) };
 }
 
 // The mirror double stands opposite the voice: reflected about the centre
-// and at least MIRROR_SPREAD from it, so a voice in the middle (Act 1)
-// gets its double at the side (no comb filtering against itself) and a
-// voice stepped aside (Act 2) throws its echo across the stage.
+// and at least MIRROR_SPREAD from it, so a voice in the middle gets its
+// double to one side instead of comb-filtering against itself.
 var MIRROR_SPREAD = 0.4;
 
 function mirror_pan(pan) {
@@ -785,47 +925,27 @@ function mirror_pan(pan) {
     return Math.max(0.02, Math.min(0.98, 0.5 + d));
 }
 
-function placement(a, depth, layer, n) {
-    if (depth <= 0) {
-        var spread = a * 0.4;
-        var p = 0.5 + (Math.random() * 2 - 1) * spread;
-        return { pan: Math.max(0.05, Math.min(0.95, p)), drift: 0, fade: 0 };
-    }
-    var aside = smoothstep(0.15, 0.45, a) * (1 - smoothstep(0.5, 0.7, a));
-    var away  = smoothstep(0.75, 1.0, a);
-    var home  = 0.5 + SIDE * depth * (0.3 * aside + 0.4 * away);
-    var width = depth * 0.8 * smoothstep(0.45, 0.75, a) * (1 - 0.7 * away);
-    var off   = n > 1 ? LAYER_OFFSETS[Math.min(layer, LAYER_OFFSETS.length - 1)] * width : 0;
-    var jitter = (Math.random() * 2 - 1) * 0.04 * depth;
-    var pan = Math.max(0.05, Math.min(0.95, home + off + jitter));
-    return { pan: pan, drift: SIDE * 0.15 * depth * away, fade: 0.3 * depth * away };
-}
+// ── III: the chroma sieve (ss_sieve) ──────────────────────────
+// The phrase was chosen by its chroma; in Act 3 only the chord's chroma
+// of it sounds. ss_sieve (pfft~ 4096) multiplies the spectrum of the ring
+// bus by a mask from buffer~ ss_chroma_sieve: 1 where a bin's pitch class
+// is a tone of the chord in force, falling off by a gaussian of 0.35
+// semitone (wider at low frequencies, where one bin spans more than a
+// semitone), 0 elsewhere. It is a mask on her own spectrum, so her
+// formants, vibrato and breath shape stay on what passes. The chord in
+// force is hers while she plays and the ghost's own progression when she
+// rests (current_pcs); before any chord, the recalled phrase's chroma.
+// A comb bank was tried first: with the narrow teeth a ringing comb needs,
+// a sung voice with vibrato hardly excites it — what came out was a faint
+// hum, not her voice on the chord.
 
-// ── resonance tuning (ss_resonance) ───────────────────────────
-// The chord's pitch classes, up to four, each in two octaves (MIDI 48-59
-// and 60-71) on eight comb filters. Odd channels go left, even right, and
-// each pitch class sits on both sides in different octaves. Feedback is set
-// per comb so every string rings for the same RT60; the input gain is
-// (1 - fb), so a comb passes its harmonics at unity and the rest falls
-// away. Without a chord (a proactive recall) the tuning comes from the
-// recalled phrase's own chroma.
-
-var ring_pcs = null;                   // pitch classes of the last chord played
-var RING_T60_S = 1.6;
-var RING_ORDER = [[0, 0], [1, 0], [2, 0], [3, 0], [1, 1], [0, 1], [3, 1], [2, 1]];  // [pc index, octave]
-var last_ring_key = "";
-
-function chord_pcs(notes) {
-    var ps = [];
-    for (var k in notes) { if (notes.hasOwnProperty(k)) ps.push(parseInt(k, 10)); }
-    ps.sort(function(x, y) { return x - y; });
-    var pcs = [];
-    for (var i = 0; i < ps.length && pcs.length < 4; i++) {
-        var pc = ((ps[i] % 12) + 12) % 12;
-        if (pcs.indexOf(pc) < 0) pcs.push(pc);
-    }
-    return pcs;
-}
+var SIEVE_BUFFER = "ss_chroma_sieve";
+var SIEVE_FFT = 4096;
+var SIEVE_SIGMA = 0.35;        // semitones
+var SIEVE_LO_HZ = 70;
+var SIEVE_HI_HZ = 7000;
+var sieve_buf = null;
+var last_sieve_key = "";
 
 function chroma_pcs(chroma) {
     if (!chroma) return null;
@@ -838,45 +958,55 @@ function chroma_pcs(chroma) {
     return idx.slice(0, 3);
 }
 
-function ring_pcs_for(seg_id) {
-    if (recall_source === "chord" || recall_source === "layer" || recall_source === "fallback") {
-        if (ring_pcs && ring_pcs.length) return ring_pcs;
+function chord_pcs(notes) {
+    var ps = [];
+    for (var k in notes) { if (notes.hasOwnProperty(k)) ps.push(parseInt(k, 10)); }
+    ps.sort(function(x, y) { return x - y; });
+    var pcs = [];
+    for (var i = 0; i < ps.length; i++) {
+        var pc = ((ps[i] % 12) + 12) % 12;
+        if (pcs.indexOf(pc) < 0) pcs.push(pc);
     }
-    return chroma_pcs(seg_chromas[seg_id]) || ring_pcs;
+    return pcs;
 }
 
-function ring_tuning(pcs, t60_s) {
-    var delay = [], fb = [], gain = [];
-    for (var c = 0; c < 8; c++) {
-        var pi = RING_ORDER[c][0], oct = RING_ORDER[c][1];
-        if (!pcs || pi >= pcs.length) { delay.push(5); fb.push(0); gain.push(0); continue; }
-        var midi = 48 + 12 * oct + pcs[pi];
-        var f = 440 * Math.pow(2, (midi - 69) / 12);
-        var d = 1000 / f;
-        var g = Math.pow(10, -3 * d / (1000 * t60_s));
-        delay.push(d); fb.push(g); gain.push(1 - g);
+function ring_pcs_for(seg_id) {
+    if (current_pcs && current_pcs.length) return current_pcs;
+    return chroma_pcs(seg_chromas[seg_id]);
+}
+
+// one value per bin (0 .. SIEVE_FFT/2 - 1)
+function sieve_mask(pcs, rate) {
+    var n = SIEVE_FFT / 2;
+    var mask = [];
+    for (var k = 0; k < n; k++) {
+        var f = k * rate / SIEVE_FFT;
+        if (f < SIEVE_LO_HZ || f > SIEVE_HI_HZ || !pcs || !pcs.length) { mask.push(0); continue; }
+        var midi = 69 + 12 * Math.log(f / 440) / Math.LN2;
+        var bin_st = 12 * Math.log((f + rate / SIEVE_FFT) / f) / Math.LN2;
+        var sigma = Math.max(SIEVE_SIGMA, bin_st);
+        var pc = ((midi % 12) + 12) % 12;
+        var best = 12;
+        for (var i = 0; i < pcs.length; i++) {
+            var d = Math.abs(pc - pcs[i]);
+            d = Math.min(d, 12 - d);
+            if (d < best) best = d;
+        }
+        mask.push(Math.exp(-(best / sigma) * (best / sigma)));
     }
-    return { delay: delay, fb: fb, gain: gain };
+    return mask;
 }
 
 function send_ring(pcs, a) {
     if (!pcs || !pcs.length) return;
-    var t60 = RING_T60_S + 2.0 * smoothstep(0.6, 1.0, a);   // longer strings as she leaves
-    var key = pcs.join(",") + "/" + t60.toFixed(2);
-    if (key === last_ring_key) return;
-    last_ring_key = key;
-    var t = ring_tuning(pcs, t60);
-    outlet(3, ["ring_delay"].concat(t.delay));
-    outlet(3, ["ring_fb"].concat(t.fb));
-    outlet(3, ["ring_gain"].concat(t.gain));
+    var key = pcs_key(pcs) + "/" + sr;
+    if (key === last_sieve_key) return;
+    last_sieve_key = key;
+    if (!sieve_buf) sieve_buf = new Buffer(SIEVE_BUFFER);
+    var m = sieve_mask(pcs, sr);
+    for (var k = 0; k < m.length; k++) sieve_buf.poke(1, k, m[k]);
+    outlet(3, "sieve", pcs_bits(pcs));
 }
-
-// ── playback ───────────────────────────────────────────────────
-//    outlet 1 → poly~ ss_voice:
-//      "target <n>"        → address voice n
-//      "gainL/gainR <f>"   → per-voice stereo gains
-//      "jump <ms>"         → line~ jumps to start position
-//      "ramp <ms> <ms>"    → line~ ramps to end position over duration
 
 // A voice taken over while it still sounds would jump its playhead under
 // full gain and click: it is first faded to 0 in STEAL_FADE_MS, and the
@@ -888,7 +1018,7 @@ function play_now(seg_id, waited_ms, source, strat, scale, place) {
     if (source === undefined) source = recall_source;
     if (strat === undefined)  strat  = STRATEGY;
     if (scale === undefined)  scale  = 1;
-    if (place === undefined)  place  = { layer: 0, n: 1, pcs: ring_pcs };
+    if (place === undefined)  place  = { layer: 0, n: 1, pcs: ring_pcs_for(seg_id) };
     var seg = segments[seg_id];
     if (!seg) {
         post("ss.recall: segment not found: " + seg_id + "\n");
@@ -929,52 +1059,40 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
     var dur_ms   = (seg.length / sr) * 1000;
     var end_ms   = start_ms + dur_ms;
 
-    var base_gain = 0.3 + autonomy_level * 0.5;
-    var gain = base_gain + (Math.random() * 0.1 - 0.05);
+    var gain = 0.3 + autonomy_level * 0.5;
+    if (ablation_mode === "off") gain += Math.random() * 0.1 - 0.05;
     gain = Math.max(0.1, Math.min(1.0, gain)) * scale;
 
-    var where = placement(autonomy_level, FX_DEPTH, place.layer, place.n);
-    var pan = where.pan;
-
-    var angle = pan * Math.PI * 0.5;
-    var gainL = gain * Math.cos(angle);
-    var gainR = gain * Math.sin(angle);
+    var pan = placement(autonomy_level, place.layer, place.n).pan;
+    var gainL = gain * Math.cos(pan * Math.PI * 0.5);
+    var gainR = gain * Math.sin(pan * Math.PI * 0.5);
+    var mp = mirror_pan(pan);
 
     var fx = fx_params(autonomy_level, FX_DEPTH);
     if (fx.ring > 0 && source !== "layer") send_ring(place.pcs, autonomy_level);
 
-    // outlet 1 → poly~ ss_voice: target voice, then send commands.
-    // gains are line~ lists (target, ms [, target, ms]): 30ms in, then in
-    // Act 4 a slow drift outward and a little fade over the phrase
+    // outlet 1 → poly~ ss_voice: target voice, then its settings, then
+    // jump/ramp. Gains are line~ lists (target, ms).
     outlet(1, "target", voice_idx + 1);
-    var mp = mirror_pan(pan);
+    outlet(1, "gainL", gainL, 30);
+    outlet(1, "gainR", gainR, 30);
     outlet(1, "mgainL", gain * Math.cos(mp * Math.PI * 0.5), 30);
     outlet(1, "mgainR", gain * Math.sin(mp * Math.PI * 0.5), 30);
-    var glide_ms = Math.max(0, dur_ms - 60);
-    if (where.drift !== 0 && glide_ms > 0) {
-        var pan2 = Math.max(0.02, Math.min(0.98, pan + where.drift));
-        var g2 = gain * (1 - where.fade);
-        outlet(1, "gainL", gainL, 30, g2 * Math.cos(pan2 * Math.PI * 0.5), glide_ms);
-        outlet(1, "gainR", gainR, 30, g2 * Math.sin(pan2 * Math.PI * 0.5), glide_ms);
-    } else {
-        outlet(1, "gainL", gainL, 30);
-        outlet(1, "gainR", gainR, 30);
-    }
-    outlet(1, "smear", fx.smear);
-    outlet(1, "shadow", fx.shadow);
-    outlet(1, "send", fx.send);
-    outlet(1, "erode", fx.erode);
-    outlet(1, "dissolve", fx.dissolve);
     outlet(1, "mirror", fx.mirror);
-    outlet(1, "lag", fx.lag);
-    outlet(1, "trail", fx.trail);
+    outlet(1, "erode", seg.p_ok ? fx.erode : 0);
     outlet(1, "ring", fx.ring);
     outlet(1, "ghost", fx.ghost);
-    outlet(1, "freeze", fx.freeze);
-    outlet(1, "air", fx.air);
+    outlet(1, "smear", fx.smear);
+    outlet(1, "send", fx.send);
     outlet(1, "jump", start_ms);
     outlet(1, "ramp", end_ms, dur_ms);
 
+    if (source === "proactive" || source === "assoc") {
+        line_end_ms = elapsed_ms + dur_ms;
+        // the request was scheduled before this phrase's length was known
+        // (kdtree, beat): in Act 4 the next one waits for it here
+        if (autonomy_level >= LINE_FROM) next_proactive_ms = Math.max(next_proactive_ms, line_end_ms - LINE_OVERLAP_MS);
+    }
     record_recall(seg_id, source === "layer");
     if (source !== "layer") last_recalled_desc = seg_descs[seg_id] || null;
 
@@ -983,8 +1101,9 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
     outlet(2, "/ss/recall/tension", tension);
     outlet(2, "/ss/recall/quantize", waited_ms);
     outlet(2, "/ss/log/recall", seg_id, strat, voice_idx + 1, autonomy_level, pan, dur_ms, tension, source);
-    outlet(2, "/ss/log/fx", seg_id, voice_idx + 1, FX_DEPTH, fx.smear, fx.shadow, fx.send, fx.erode, fx.dissolve,
-           fx.mirror, fx.lag, fx.trail, fx.ring, fx.ghost, fx.freeze, fx.air);
+    // v3 columns kept in place (shadow and dissolve are no longer used: 0)
+    outlet(2, "/ss/log/fx", seg_id, voice_idx + 1, FX_DEPTH, fx.smear, 0, fx.send, fx.erode, 0,
+           fx.mirror, fx.ring, fx.ghost);
 
     var t = new Task(make_releaser(voice_idx));
     t.schedule(Math.max(0, dur_ms - VOICE_FADE_LEAD_MS));
@@ -1001,7 +1120,9 @@ function segment(id, start, length, ts_ms) {
     segments[id] = {
         start: start,
         length: length,
-        timestamp_ms: ts_ms - first_seg_ts
+        timestamp_ms: ts_ms - first_seg_ts,
+        ready: false,             // set by seg_ready from ss.listener
+        p_ok: false
     };
     seg_ids.push(id);
     seg_count = seg_ids.length;
@@ -1015,6 +1136,7 @@ function strategy(s) {
         strategy_pinned = false;
         apply_act_strategy();
         post("ss.recall: strategy follows the acts\n");
+        log_config();
         return;
     }
     if (s === "m" || s === "r" || s === "a" || s === "h") {
@@ -1022,7 +1144,55 @@ function strategy(s) {
         STRATEGY = s;
         outlet(3, "strategy", STRATEGY_NAMES[s]);
         post("ss.recall: strategy → " + STRATEGY_NAMES[s] + "\n");
+        log_config();
     }
+}
+
+// ── ablation: one message per condition ────────────────────────
+// `ablation r|a|h` makes every recall identical except for which phrase
+// is chosen: that strategy pinned, processing 0, one layer, no proactive
+// recall (so no progression continuation, no associative leap), the voice
+// in the centre, no random gain. Beat sync is left as it is (the same in
+// every condition). `ablation off` restores what was set before and lets
+// the acts choose the strategy again. /ss/log/config records the state at
+// every change, so the log says under which condition each recall ran.
+
+var ablation_mode = "off";
+var ablation_saved = null;
+
+function ablation(m) {
+    m = m.toString().toLowerCase();
+    if (m === "r" || m === "a" || m === "h") {
+        if (ablation_mode === "off") {
+            ablation_saved = { fx: FX_DEPTH, layers: MAX_LAYERS, proactive: proactive_on };
+        }
+        ablation_mode = m;
+        FX_DEPTH = 0;
+        MAX_LAYERS = 1;
+        proactive_on = false;
+        strategy_pinned = true;
+        STRATEGY = m;
+        outlet(3, "strategy", STRATEGY_NAMES[m]);
+        outlet(3, "fx_depth", 0);
+        post("ss.recall: ablation " + m + "\n");
+        log_config();
+    } else if (m === "off") {
+        if (ablation_saved) {
+            FX_DEPTH = ablation_saved.fx;
+            MAX_LAYERS = ablation_saved.layers;
+            proactive_on = ablation_saved.proactive;
+            ablation_saved = null;
+        }
+        ablation_mode = "off";
+        outlet(3, "fx_depth", FX_DEPTH);
+        post("ss.recall: ablation off\n");
+        strategy("auto");               // logs the config
+    }
+}
+
+function log_config() {
+    outlet(2, "/ss/log/config", elapsed_ms, ablation_mode, STRATEGY, strategy_pinned ? 1 : 0,
+           FX_DEPTH, MAX_LAYERS, beat_sync ? 1 : 0);
 }
 
 // ── autonomy / act input ───────────────────────────────────────
@@ -1037,11 +1207,8 @@ function autonomy(val) {
         report_layers();
     }
 
-    if (current_act >= 3 && seg_count >= 2 && last_chord_ms > 0) {
-        var silence = elapsed_ms - last_chord_ms;
-        if (silence > PROACTIVE_SILENCE_MS) {
-            attempt_proactive();
-        }
+    if (proactive_on && current_act >= 3 && seg_count >= 2 && progression.length > 0) {
+        proactive_tick();
     }
 }
 
@@ -1072,7 +1239,7 @@ function layer_available(layer) {
 
 function is_available(seg_id) {
     var seg = segments[seg_id];
-    if (!seg) return false;
+    if (!seg || !seg.ready) return false;
     return layer_available(classify(seg));
 }
 
@@ -1130,13 +1297,18 @@ function clear() {
     last_query_chroma = null;
     last_query_tiv = null;
     last_chord_ms = 0;
-    last_proactive_ms = 0;
+    next_proactive_ms = 0;
     recall_source = "chord";
-    ring_pcs = null;
-    last_ring_key = "";
+    progression = [];
+    ghost_pos = -1;
+    line_end_ms = 0;
+    current_pcs = null;
+    last_sieve_key = "";
+    if (!side_pinned) SIDE = Math.random() < 0.5 ? -1 : 1;   // a new take: the ghost picks its side
     pending = [];
     if (beat_timeout !== null) { beat_timeout.cancel(); beat_timeout = null; }
     post("ss.recall: cleared\n");
+    log_config();
 }
 
 function loadbang() {
@@ -1144,5 +1316,8 @@ function loadbang() {
     init_voices();
     query_buf = new Buffer("_query_chroma");
     query_buf.send("sizeinsamps", 12);
+    sieve_buf = new Buffer(SIEVE_BUFFER);
+    sieve_buf.send("sizeinsamps", SIEVE_FFT / 2);
     post("ss.recall: ready (strategy=" + STRATEGY + ", voices=" + MAX_VOICES + ")\n");
+    log_config();
 }

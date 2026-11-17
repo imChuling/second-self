@@ -27,7 +27,7 @@ Three Max for Live devices, no neural inference, no discrete GPU (M2 MacBook Air
 | `ss.autonomy` | Audio Effect | same vocal track, after ss.listener | amplitude → autonomy level; four-act state machine with semi-autonomous transitions |
 | `ss.recall` | **Instrument** | MIDI track (keyboard input) | MIDI chord → TIV query → kdtree → timbral re-rank → 8-voice stereo playback; owns the memory-layer model |
 
-`ss_voice.maxpat` (the `poly~` voice), `ss_reverb.maxpat` and `ss_dissolve.maxpat` are abstractions used by ss.recall, not devices. Naming: `ss.<name>.maxpat` = device, `ss_<name>.maxpat` = abstraction, `ss_<name>_logic.js` = the device's logic.
+`ss_voice.maxpat` (the `poly~` voice), `ss_sieve.maxpat` and `ss_reverb.maxpat` are abstractions used by ss.recall, not devices. Naming: `ss.<name>.maxpat` = device, `ss_<name>.maxpat` = abstraction, `ss_<name>_logic.js` = the device's logic.
 
 ### Loading into Live
 
@@ -35,7 +35,7 @@ Live only loads `.amxd`, not `.maxpat`. For each device:
 
 1. Drop an empty **Max Audio Effect** (listener, autonomy) or **Max Instrument** (recall) from Live's browser onto the right track.
 2. Click the device's **Edit** button to open it in Max, delete the default contents, and paste in the contents of the corresponding `m4l/ss.<name>.maxpat` (open it in Max, Select All, Copy).
-3. **Save As… into this repo's `m4l/` folder** (e.g. `m4l/ss.listener.amxd`). The `js`, `poly~` and `pfft~` objects look for `ss_<name>_logic.js`, `ss_voice.maxpat`, `ss_reverb.maxpat` and `ss_dissolve.maxpat` next to the device, so saving there means nothing has to be copied. If you save elsewhere, copy those files alongside the `.amxd`.
+3. **Save As… into this repo's `m4l/` folder** (e.g. `m4l/ss.listener.amxd`). The `js`, `poly~` and `pfft~` objects look for `ss_<name>_logic.js`, `ss_voice.maxpat`, `ss_sieve.maxpat` and `ss_reverb.maxpat` next to the device, so saving there means nothing has to be copied. If you save elsewhere, copy those files alongside the `.amxd`.
 
 ### Routing
 
@@ -85,10 +85,12 @@ python tools/osc_logger.py
 
 Writes timestamped CSV files to `logs/`, one per event type. Needed for the R/A/H ablation and for practice-based evaluation.
 
+For an ablation run send `ablation r`, `ablation a` or `ablation h` to ss.recall (buttons on the device): it pins the strategy and switches off everything else that differs between conditions — voice processing, layering, proactive recall, position, random gain. `ablation off` restores normal behaviour.
+
 ## Signal flow
 
 ```
-Mic ──► [ss.listener]  record~ ss_corpus (5 min, non-looping)
+Mic ──► [ss.listener]  record~ ss_corpus (8 min, non-looping)
              │         fluid.onsetslice~ → segment → fluid.bufchroma~ → mean chroma → TIV → fluid.dataset~/kdtree~
              │         + rms / zcr / crest / chroma entropy / chroma flux
              ▼ send ss_segment
@@ -99,7 +101,8 @@ Mic ──► [ss.listener]  record~ ss_corpus (5 min, non-looping)
 MIDI ──► [ss.recall]   chord → chroma → TIV → kdtree k=5 → conflict penalty + timbral re-rank
                        → queue until Live's next beat (1.5 s fallback) → poly~ 8 voices ──► out
                        memory layers: immediate / origin / recent / old, gated by act + autonomy
-                       proactive recall in acts 3–4; associative jump at autonomy > 0.6
+                       acts 3–4: when she stops playing, the ghost continues her chord progression
+                       voice: one layer of form leaves per act (words → body → the voice itself)
 All devices ──► OSC 127.0.0.1:9000 ──► tools/osc_logger.py
 ```
 
@@ -114,9 +117,9 @@ SS/
 │   ├── ss_autonomy_logic.js
 │   ├── ss.recall.maxpat        device: retrieval + playback + memory layers
 │   ├── ss_recall_logic.js
-│   ├── ss_voice.maxpat         poly~ voice: MC grain clouds, erode, sends (used by ss.recall)
-│   ├── ss_reverb.maxpat        shared reverb (MSP feedback delay network)
-│   └── ss_dissolve.maxpat      shared spectral dissolve (pfft~)
+│   ├── ss_voice.maxpat         poly~ voice: one subpatcher per act (used by ss.recall)
+│   ├── ss_sieve.maxpat         chroma sieve (pfft~): the voice rings on the chord being played
+│   └── ss_reverb.maxpat        shared reverb (MSP feedback delay network)
 ├── test/                       node test suite + Max stubs
 ├── tools/osc_logger.py         OSC → CSV
 ├── docs/                       project brief, research notes, paper skeleton

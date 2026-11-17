@@ -15,6 +15,8 @@
                           onset_notify <count>
                           seg_chroma <id> <c0..c11>
                           seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>
+                          seg_ready <id> <p_ok>  (both analyses are in; p_ok 0 = the
+                                    transient split timed out, ss_corpus_p is not valid there)
                           clear   (on start: record~ rewrites the buffer from 0)
         2 — to fluid.dataset~: addpoint <id> (after writing mean to _mean_temp buffer)
         3 — to send/OSC: various status messages
@@ -56,6 +58,7 @@ var QUEUE_MAX = 16;
 // HPSS_TIMEOUT_MS, so one lost message cannot stall every later phrase.
 var chroma_ok = false;
 var p_ok      = false;
+var p_valid   = false;        // false when p_ok came from the timeout
 var hpss_timer = null;
 var HPSS_TIMEOUT_MS = 3000;
 
@@ -218,6 +221,7 @@ function pump() {
     busy = true;
     chroma_ok = false;
     p_ok = false;
+    p_valid = false;
     var seg = queue[0];
     current_id     = seg.id;
     current_start  = seg.start;
@@ -331,6 +335,7 @@ function analysis_done() {
 function hpss_done() {
     if (!busy || queue.length === 0 || p_ok) return;
     p_ok = true;
+    p_valid = true;
     advance();
 }
 
@@ -345,6 +350,11 @@ function hpss_timeout() {
 function advance() {
     if (!chroma_ok || !p_ok) return;
     if (hpss_timer !== null) { hpss_timer.cancel(); hpss_timer = null; }
+    // only now may the segment be played: until its split is written,
+    // ss_corpus_p at its frames still holds whatever was there before
+    // (zeros, or the previous take), and erode would add that instead of
+    // taking the consonants away
+    outlet(1, "seg_ready", queue[0].id, p_valid ? 1 : 0);
     queue.shift();
     busy = false;
     pump();

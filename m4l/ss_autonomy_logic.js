@@ -68,7 +68,7 @@ var SILENCE_THRESHOLD_MS = 2000;  // silence longer than this starts increasing 
 
 // ── semi-autonomous act transitions ───────────────────────────
 // Track performance-level metrics to suggest or auto-trigger act
-// changes, making the system a genuine Vear Type 5-6 boundary agent.
+// changes, placing the system at the Vear Type 5-6 boundary.
 
 var auto_act_enabled = true;
 var elapsed_ms       = 0;
