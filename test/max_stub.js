@@ -87,7 +87,10 @@ function makeSandbox(opts) {
         Math: Math,
         outlet: function () {
             var args = Array.prototype.slice.call(arguments);
-            out.push({ outlet: args[0], args: args.slice(1) });
+            // Max: outlet(n, array) sends the array as one list
+            var rest = args.slice(1);
+            if (rest.length === 1 && Array.isArray(rest[0])) rest = rest[0].slice();
+            out.push({ outlet: args[0], args: rest });
         },
         post: function () { posts.push(Array.prototype.slice.call(arguments).join("")); },
         arrayfromargs: function (args) { return Array.prototype.slice.call(args); },

@@ -9,12 +9,18 @@
     Inlets:
         0 — messages:
             act <1-4>               set current act
-            density <0.-1.>         vocal density (from peakamp~)
+            density <0.-1.>         peak amplitude of the last 100ms (from
+                                    peakamp~); only "is she singing right
+                                    now" is taken from it, so vocal density
+                                    is the share of recent time with voice
+                                    and does not depend on mic gain
             dynamics <float>        raw RMS (from average~ rms → snapshot~);
                                     normalized internally against a slowly
                                     decaying running peak, so mic gain does
                                     not matter
             onset_notify <count>    new segment (from ss.listener via ss_segment)
+            clear                   a new take starts (ss.listener start, via
+                                    ss_segment): the arc restarts at act 1
             tick                    compute and output (called by metro)
             set_auto_act <0|1>      toggle semi-autonomous act transitions
             set_threshold <act_name> <param> <val>
@@ -112,9 +118,13 @@ function set_auto_act(v) {
 
 // ── behavior inputs ────────────────────────────────────────────
 
+// v is a peak amplitude. Averaging it would make "density" a loudness
+// that scales with mic gain (a quiet singer could never reach act 3, and
+// "density < 0.2" would always hold), so each tick only counts as voiced
+// or not: vocal_density = share of the last 2s with voice.
 function density(v) {
     v = Math.max(0, Math.min(1, v));
-    density_history.push(v);
+    density_history.push(v >= SILENCE_AMP ? 1 : 0);
     if (density_history.length > DENSITY_SMOOTH) density_history.shift();
     var sum = 0;
     for (var i = 0; i < density_history.length; i++) sum += density_history[i];
@@ -231,13 +241,37 @@ function set_threshold(act_name, param, val) {
     }
 }
 
-function loadbang() {
+// Every clock and counter the transitions read starts with the take, not
+// with the device: otherwise the minutes between loading the Live Set and
+// singing count as elapsed time and as silence, and the acts race through.
+function reset_performance() {
     elapsed_ms = 0;
     total_silence_ms = 0;
+    silence_ms = 0;
     onset_count = 0;
     onset_times = [];
+    density_history = [];
+    vocal_density = 0.0;
     last_act_change_ms = 0;
     dyn_peak = 0.0;
+    dynamics_level = 0.5;
+}
+
+// ss.listener sends `clear` on ss_segment when a take starts. Going back
+// to act 1 here is the one place the arc is allowed to move backwards.
+function clear() {
+    reset_performance();
+    if (current_act !== 1) {
+        act(1);
+    } else {
+        outlet(1, current_act);    // recall has just reset itself; say it again
+    }
+    last_act_change_ms = 0;
+    post("ss.autonomy: new take — back to act 1\n");
+}
+
+function loadbang() {
+    reset_performance();
     act(1);
     tick();
     post("ss.autonomy: ready (auto_act=" + (auto_act_enabled ? "on" : "off") + ")\n");

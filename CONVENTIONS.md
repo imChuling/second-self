@@ -8,7 +8,7 @@ A live performance: singer + a "ghost" assembled during the song from their own 
   - `ss.<name>.maxpat` = M4L device, `ss_<name>_logic.js` = its logic, `ss_<name>.maxpat` = abstraction used by `ss.recall`: `ss_voice` (`poly~ ss_voice 8`; MC patch: `[p sources]` with `[p body_cloud]`/`[p shadow_cloud]` → `[p mix]` → `[p output]`), `ss_reverb` (`poly~ ss_reverb 1`, MSP feedback delay network), `ss_dissolve` (`pfft~ ss_dissolve 2048 4`). All visible MSP patching — no `gen~`.
   - `ss.listener` (Audio Effect), `ss.autonomy` (Audio Effect), `ss.recall` (**Instrument** — it takes MIDI, so it must sit on a MIDI track).
   - Planned: `ss.visual` (Jitter), gated by the 2026-10-25 checkpoint; receives `ss_segment`, no OSC hop.
-- `test/` — node test suite. `max_stub.js` fakes the Max globals, `load.js` runs a logic file in a `vm` context. Run `node --test 'test/*.test.js'` after any JS change.
+- `test/` — node test suite. `max_stub.js` fakes the Max globals, `load.js` runs a logic file in a `vm` context. `patches.test.js` checks the `.maxpat` files themselves (valid JSON, patchcords in range, referenced files present, every message wired into a `js` has a function, no `gen~`). Run `node --test 'test/*.test.js'` after any JS **or patch** change.
 - `docs/` — project brief, research notes, NIME skeleton.
 - `tools/osc_logger.py` — OSC → CSV.
 - `data/`, `logs/` — gitignored test audio and rehearsal logs.
@@ -19,7 +19,7 @@ A live performance: singer + a "ghost" assembled during the song from their own 
 - FluCoMa API: `addpoint <id> <buffer_name>`, `knearest <buffer_name> <k>`, `fit <dataset_name>`.
 - Buffer channels are 1-indexed in `peek()`/`poke()`, frames are 0-indexed.
 - Named FluCoMa objects (fluid.dataset~, fluid.kdtree~) are shared across M4L devices in the same Live Set.
-- Live 12 bundles Max 8.6.0 (checked 2026-10-14), so no `v8`/`require`.
+- Which Max a device runs in depends on the Live version: Live 12.0 bundles Max 8.6.0, Live 12.3 bundles Max 9.0.9 and 12.3.5 bundles 9.0.10 (Ableton release notes, checked 2026-11-17). The patches were verified in standalone Max 9.0.9. Keep the logic files ES5 with no `v8`/`require` so they load in either.
 - Max `js` has **no sample-rate global**. Patches send `set_samplerate` from `[live.thisdevice] → [adstatus sr] → [prepend set_samplerate]`; never reference `samplerate` in a logic file. `test/max_stub.js` deliberately leaves it undefined so such a reference fails the tests.
 - Wiring facts that bit us: `record~` starts/stops from an int in its **left** inlet (the right two inlets are start/end points); `fluid.onsetslice~` outlet 0 is the impulse signal, outlet 1 is the attribute-dump outlet — go through `edge~` to get a bang.
 - More wiring facts (found 2026-11-11 on the first real run in Max): `line` with an int first argument outputs ints, so gains below 1 truncate to 0 — write `line 0. 5`; `fluid.kdtree~` prefixes its result with `knearest`, so put `route knearest` before the logic file; `fluid.onsetslice~ @minslicelength` is in **hops** (512 samples by default), not samples — the JS enforces the 400ms minimum.
@@ -43,12 +43,13 @@ A live performance: singer + a "ghost" assembled during the song from their own 
 ss.listener (vocal track) → record~ ss_corpus · onsetslice~ · bufchroma~ → ss_descriptors / ss_tree
   ├─ per segment: fluid.bufhpss~ → percussive part written to ss_corpus_p at the same frames (for erode)
   └─ send ss_segment: segment · onset_notify · seg_chroma <c0..c11> · seg_desc <rms zcr crest entropy flux dur_ms> · clear (on start)
-ss.autonomy (vocal track) ← peakamp~ (density) · average~ rms (dynamics) · ss_segment (onset_notify)
+ss.autonomy (vocal track) ← peakamp~ (density = share of the last 2s with voice) · average~ rms (dynamics) · ss_segment (onset_notify · clear)
   ├─ autonomy = clamp(act baseline + offsets)  → send ss_autonomy (100ms) / ss_act
-  └─ semi-autonomous act transitions (forward-only 1→2→3→4, 8s cooldown)
+  └─ semi-autonomous act transitions (forward-only 1→2→3→4, 8s cooldown); `clear` restarts the arc at act 1
 ss.recall (MIDI track) ← ss_segment · ss_autonomy (also its clock) · ss_act
   ├─ memory layers: classify() immediate/origin/recent/old, layer_available() by act + autonomy
-  ├─ MIDI chord → chroma → TIV → kdtree k=5 → conflict penalty → timbral re-rank
+  ├─ strategy by act: 1 mirror (m) · 2 recency (a) · 3–4 harmony (h); random (r) is the ablation control only
+  ├─ h: MIDI chord → chroma → TIV → kdtree k=5 → conflict penalty → timbral re-rank → 1–3 layers
   ├─ beat sync: queue until `beat` (metro 4n @quantize 4n on Live's transport), 1.5s fallback → poly~ 8 voices
   ├─ timbral re-ranking: autonomy < 0.5 → prefer similar (罔两), > 0.5 → different (物化)
   ├─ voice fx per recall: fx_params(autonomy, fx_depth) → smear <ms> · shadow · erode · send → ss_reverb · dissolve → ss_dissolve (all 0..1 except smear)
@@ -69,10 +70,30 @@ All devices → OSC 127.0.0.1:9000 → tools/osc_logger.py (event log only)
 
 Check immediate before origin, or Act 1 has nothing to play. No eviction: `record~` is non-looping, recording stops at 5 min.
 
+Segments are 0.4–4s. A stretch with no onset for more than 4s is cut into consecutive pieces (silent pieces, RMS < 0.003, are skipped) — never truncated, or held notes and legato lines would not be remembered. Analysis is queued: one segment at a time, the next starts when `analysis_done` has read the previous result.
+
 At autonomy > 0.6, proactive recall (ghost-initiated, Acts 3–4, silence > 3s) bypasses the kdtree and jumps to the most harmonically distant available segment (associative jump, logged as `/ss/recall/assoc`).
+
+## Recall Strategies and Layering (`ss_recall_logic.js`)
+| Strategy | What it picks | Used in |
+|----------|---------------|---------|
+| m — Mirror | the newest available phrase (not the one answered last time) | Act 1 |
+| a — Recency | random among the newer 60% of the available pool | Act 2 |
+| h — Harmony | kdtree query on the chord's TIV, conflict penalty, timbral re-rank | Acts 3–4 |
+| r — Random | random available phrase | ablation control only — no act maps to it |
+
+`strategy <m|r|a|h>` **pins** the strategy (act changes no longer override it — an ablation run needs this); `strategy auto` follows the acts again. The act mapping is applied on load and on `clear`, not only when the act changes.
+
+Layering (the wall, Act 3): from autonomy 0.4 a harmony query brings back the best 2, from 0.6 the best 3 compatible phrases, each scaled by 1/√n. Layers count for anti-repetition but do not become "last recalled". `set_max_layers <1-4>` (default 3, 1 = off).
+
+`compute_conflict()` normalizes the candidate chroma to sum 1 (it arrives as raw magnitudes that scale with how loud the phrase was sung), so the penalty is 0..1.
 
 ## Semi-Autonomous Act Transitions
 Forward-only (1→2→3→4), 8s cooldown between transitions. Toggleable via `set_auto_act 0/1`.
+
+All clocks and counters start with the take, not with the device: `ss.listener` `start` sends `clear` on `ss_segment`, and `ss.autonomy` then resets elapsed time, silence, onsets and the running peak and returns to act 1 (the one backwards move). Without this, time spent between loading the Live Set and singing counts as elapsed time and as silence.
+
+`density` is the share of the last 2s (20 ticks) in which the peak amplitude was above `SILENCE_AMP` — not an averaged amplitude, which would make every density threshold depend on mic gain.
 
 | Transition | Condition |
 |------------|-----------|
@@ -104,7 +125,9 @@ One continuous arc driven by autonomy, always reading the singer's own recording
 | send | per-voice send into the shared `ss_reverb` (distance): 8-line FDN, rt60 2.4s, 24ms pre-delay, 4.2kHz damping | depth × 0.5 × s(0.10, 0.80, a) |
 | dissolve | per-voice send into `ss_dissolve`: spectral magnitudes smeared over ~0.3–0.4s with randomized phase (memory dissolving into its own spectrum); direct gain is scaled by √(1−dissolve²) | depth × 0.6 × s(0.50, 1.00, a) |
 
-`set_fx_depth <0..1>` scales all five (default 1, 0 = bypass). **Set it to 0 for R/A/H ablation runs**, or the processing becomes a confound.
+`set_fx_depth <0..1>` scales all five (default 1, 0 = bypass).
+
+**Ablation runs (R/A/H) need three settings, or the conditions differ in more than the strategy:** `set_fx_depth 0` (no processing), `set_max_layers 1` (layering only exists on the harmony path), and the strategy pinned with `strategy r|a|h` (otherwise the acts change it). Compare chord-triggered recalls only — proactive recalls always use the harmony path.
 
 ## OSC Protocol (port 9000)
 ### Live events
@@ -121,7 +144,7 @@ One continuous arc driven by autonomy, always reading the singer's own recording
 - `/ss/recall/quantize <waited_ms>` — how long the recall waited for the beat (0 = sync off; 100ms resolution)
 
 ### Event log (for recording/ablation)
-- `/ss/log/recall <seg_id> <strategy> <voice> <autonomy> <pan> <dur_ms> <tension> <source>` — source ∈ chord | proactive | assoc
+- `/ss/log/recall <seg_id> <strategy> <voice> <autonomy> <pan> <dur_ms> <tension> <source>` — source ∈ chord | proactive | assoc | layer (extra voice of a layered recall) | fallback (harmony query had no playable hit, random was used — do not count as harmony-aware). Strategy and source are fixed when the recall is queued, not when it plays
 - `/ss/log/fx <seg_id> <voice> <fx_depth> <smear_ms> <shadow> <send> <erode> <dissolve>` — processing applied to that recall
 - `/ss/log/act <prev_act> <new_act> <name> <autonomy>`
 - `/ss/log/autonomy <autonomy> <act> <vocal_density> <silence_ms> <dynamics>`

@@ -1,0 +1,119 @@
+"use strict";
+// Structural checks on the Max patches themselves. The logic tests run
+// the js files under node and never open a patch, so a patchcord into
+// an inlet that does not exist, a missing abstraction or a message the
+// js has no function for would only show up as red text in Max.
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
+
+const DIR = path.join(__dirname, "..", "m4l");
+const PATCHES = fs.readdirSync(DIR).filter(f => f.endsWith(".maxpat"));
+
+function load(file) {
+    return JSON.parse(fs.readFileSync(path.join(DIR, file), "utf8")).patcher;
+}
+// every patcher in a file, subpatchers included: [{ where, patcher }]
+function patchers(file) {
+    const out = [];
+    (function walk(p, where) {
+        out.push({ where, patcher: p });
+        (p.boxes || []).forEach(b => {
+            if (b.box.patcher) walk(b.box.patcher, where + " / " + (b.box.text || b.box.id));
+        });
+    })(load(file), file);
+    return out;
+}
+// object and message boxes only: a comment is prose, not an object name
+function boxes(file) {
+    return patchers(file).flatMap(p => (p.patcher.boxes || []).map(b => b.box))
+        .filter(b => b.maxclass !== "comment");
+}
+function jsFunctions(file) {
+    const src = fs.readFileSync(path.join(DIR, file), "utf8");
+    return new Set((src.match(/^function\s+([A-Za-z_]\w*)/gm) || []).map(s => s.split(/\s+/)[1]));
+}
+
+test("there are patches to check", () => {
+    assert.ok(PATCHES.length >= 6, "found " + PATCHES.join(", "));
+});
+
+test("every patch is valid JSON with boxes and lines", () => {
+    PATCHES.forEach(f => {
+        const p = load(f);
+        assert.ok(Array.isArray(p.boxes) && p.boxes.length > 0, f);
+        assert.ok(Array.isArray(p.lines), f);
+    });
+});
+
+test("every patchcord joins two existing boxes at an inlet and outlet they have", () => {
+    PATCHES.forEach(f => patchers(f).forEach(({ where, patcher }) => {
+        const byId = {};
+        patcher.boxes.forEach(b => { byId[b.box.id] = b.box; });
+        patcher.lines.forEach(l => {
+            const [sid, so] = l.patchline.source;
+            const [did, di] = l.patchline.destination;
+            assert.ok(byId[sid], where + ": cord from missing box " + sid);
+            assert.ok(byId[did], where + ": cord to missing box " + did);
+            assert.ok(so < byId[sid].numoutlets,
+                where + ": [" + byId[sid].text + "] has no outlet " + so);
+            assert.ok(di < byId[did].numinlets,
+                where + ": [" + byId[did].text + "] has no inlet " + di);
+        });
+    }));
+});
+
+test("box ids are unique inside each patcher", () => {
+    PATCHES.forEach(f => patchers(f).forEach(({ where, patcher }) => {
+        const ids = patcher.boxes.map(b => b.box.id);
+        assert.equal(new Set(ids).size, ids.length, where);
+    }));
+});
+
+test("every js, poly~ and pfft~ file a patch names is in m4l/", () => {
+    PATCHES.forEach(f => boxes(f).forEach(b => {
+        const w = (b.text || "").split(/\s+/);
+        let need = null;
+        if (w[0] === "js") need = w[1];
+        if (w[0] === "poly~" || w[0] === "pfft~") need = w[1] + ".maxpat";
+        if (need) assert.ok(fs.existsSync(path.join(DIR, need)), f + ": [" + b.text + "] needs " + need);
+    }));
+});
+
+test("devices do not give plugin~ / plugout~ a channel argument", () => {
+    PATCHES.filter(f => f.startsWith("ss.")).forEach(f => boxes(f).forEach(b => {
+        if (/^plug(in|out)~\s+\S/.test(b.text || "")) assert.fail(f + ": [" + b.text + "]");
+    }));
+});
+
+test("no gen~: the processing stays visible patching", () => {
+    PATCHES.forEach(f => boxes(f).forEach(b => {
+        assert.ok(!/^(mc\.)?gen~/.test(b.text || ""), f + ": [" + b.text + "]");
+    }));
+});
+
+// message boxes and prepend objects wired straight into a device's js
+// must name a function that js defines, or Max logs "no function"
+test("every message a device sends straight into its js has a function there", () => {
+    PATCHES.filter(f => f.startsWith("ss.")).forEach(f => {
+        const p = load(f);
+        const byId = {};
+        p.boxes.forEach(b => { byId[b.box.id] = b.box; });
+        const js = p.boxes.map(b => b.box).find(b => /^js\s/.test(b.text || ""));
+        assert.ok(js, f + " has a js object");
+        const fns = jsFunctions(js.text.split(/\s+/)[1]);
+        p.lines.forEach(l => {
+            if (l.patchline.destination[0] !== js.id) return;
+            const src = byId[l.patchline.source[0]];
+            const w = (src.text || "").split(/\s+/);
+            let sel = null;
+            if (src.maxclass === "message") sel = w[0];
+            if (w[0] === "prepend") sel = w[1];
+            if (sel && /^[A-Za-z_]\w*$/.test(sel)) {
+                assert.ok(fns.has(sel), f + ": [" + src.text + "] → js has no function " + sel);
+            }
+        });
+    });
+});

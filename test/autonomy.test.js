@@ -116,3 +116,50 @@ test("set_threshold retunes a transition at runtime", () => {
     ticks(a, 81, 0.5);                       // past 8s cooldown + 1s
     assert.equal(a.current_act, 2);
 });
+
+test("vocal density is the share of time with voice, whatever the mic gain", () => {
+    const quiet = fresh(), loud = fresh();
+    quiet.set_auto_act(0); loud.set_auto_act(0);
+    for (let i = 0; i < 20; i++) {
+        quiet.density(i % 2 ? 0.03 : 0.0);   // -30 dBFS peaks, half the time
+        loud.density(i % 2 ? 0.9 : 0.0);
+    }
+    assert.equal(quiet.vocal_density, 0.5);
+    assert.equal(loud.vocal_density, 0.5);
+});
+
+test("a quiet singer can reach act 3", () => {
+    const a = fresh();
+    a.act(2);
+    for (let i = 0; i < 5; i++) a.dynamics(0.02);
+    ticks(a, 451, 0.05);                     // 45s of soft continuous singing
+    assert.equal(a.current_act, 3);
+});
+
+test("clear: a new take restarts the arc and every clock", () => {
+    const a = fresh();
+    a.set_auto_act(0);
+    ticks(a, 1200, 0.0);                     // device sat loaded for 2 minutes
+    for (let i = 0; i < 9; i++) a.onset_notify(i + 1);
+    a.act(4);
+    a.set_auto_act(1);
+    a.__test.clearOut();
+    a.clear();
+    assert.equal(a.current_act, 1);
+    assert.equal(a.__test.last(1).args[0], 1, "recall is told");
+    assert.equal(a.elapsed_ms, 0);
+    assert.equal(a.total_silence_ms, 0);
+    assert.equal(a.onset_count, 0);
+    for (let i = 0; i < 6; i++) a.onset_notify(i + 1);
+    ticks(a, 149, 0.5);
+    assert.equal(a.current_act, 1, "15s are counted from the take, not from loading");
+    ticks(a, 1, 0.5);
+    assert.equal(a.current_act, 2);
+});
+
+test("clear in act 1 still re-announces the act", () => {
+    const a = fresh();
+    a.__test.clearOut();
+    a.clear();
+    assert.equal(a.__test.last(1).args[0], 1);
+});

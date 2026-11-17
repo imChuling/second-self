@@ -5,8 +5,8 @@
     Lives inside ss.listener.maxpat as [js ss_listener_logic.js].
 
     Inlets:
-        0 — messages: onset <sync_pos>, analysis_done, start, stop [<sync_pos>],
-                      set_samplerate <sr>
+        0 — messages: onset <sync_pos>, analysis_done, hpss_done, start,
+                      stop [<sync_pos>], set_samplerate <sr>
 
     Outlets:
         0 — to fluid.buf.chroma~: startframe, numframes, bang
@@ -21,14 +21,16 @@
         4 — transient split (route hpss comp): per segment, fluid.bufhpss~
             separates the segment and fluid.bufcompose~ writes its
             percussive part into ss_corpus_p at the same frames, so
-            ss.recall can fade consonants out as dry - k * P with no latency
+            ss.recall can fade consonants out as dry - k * P with no latency.
+            fluid.bufhpss~ runs @blocking 0 (a 4s segment takes ~60ms, too
+            long to hold Max's main thread); bufcompose~ answers hpss_done.
 */
 
 autowatch = 1;
 inlets  = 1;
 outlets = 5;
 
-var BUFFER_MS     = 300000;   // 5 minutes
+var BUFFER_MS     = 480000;   // 8 minutes: the song is 3-5, with room to spare
 var MIN_SEG_SAMPS = 0;        // set in loadbang from samplerate
 var MAX_SEG_SAMPS = 0;
 var sr            = 44100;
@@ -40,6 +42,27 @@ var recording     = false;
 var current_id    = "";
 var current_start  = 0;
 var current_length = 0;
+
+// Segments wait here for analysis, one at a time: _chroma_temp, _p_temp
+// and current_id are shared, so a second segment must not start before
+// analysis_done has read the first one's result.
+var queue = [];               // [{ id, start, length }]
+var busy  = false;
+var QUEUE_MAX = 16;
+// The head is finished when both of its analyses are back: chroma
+// (blocking, answers analysis_done at once) and the transient split
+// (fluid.bufhpss~ @blocking 0 in a worker thread → bufcompose~ →
+// hpss_done). A split that never answers releases the queue after
+// HPSS_TIMEOUT_MS, so one lost message cannot stall every later phrase.
+var chroma_ok = false;
+var p_ok      = false;
+var hpss_timer = null;
+var HPSS_TIMEOUT_MS = 3000;
+
+// A stretch with no onset for more than 4s is cut into pieces instead
+// of being truncated; pieces quieter than this are a pause, not a phrase.
+// Same level as the gate in front of fluid.onsetslice~ (about -50 dBFS).
+var SILENCE_RMS = 0.003;
 
 // Buffer objects for reading chroma analysis results
 var chroma_buf, mean_buf, corpus_buf;
@@ -112,6 +135,7 @@ function start() {
     prev_onset  = 0;
     seg_count   = 0;
     current_id  = "";
+    reset_queue();
     outlet(3, "/ss/recording", 1);
     outlet(3, "count", 0);
     post("ss.listener: recording started\n");
@@ -133,41 +157,87 @@ function onset(sync_pos) {
     if (!recording) return;
     if (typeof sync_pos !== "number" || sync_pos < 0) return;
 
-    var cur = Math.round(sync_pos * buf_samps);
-    var seg_start  = prev_onset;
-    var seg_length = cur - seg_start;
+    var cur  = Math.round(sync_pos * buf_samps);
+    var span = cur - prev_onset;
+    if (span < MIN_SEG_SAMPS) return;
 
-    if (seg_length < MIN_SEG_SAMPS) return;
-    if (seg_length > MAX_SEG_SAMPS) seg_length = MAX_SEG_SAMPS;
-
-    seg_count++;
-    current_id = "seg_" + seg_count;
-    current_start = seg_start;
-    current_length = seg_length;
-    var ts_ms = Math.round((seg_start / sr) * 1000);
-
+    var start = prev_onset;
     prev_onset = cur;
 
-    // notify other devices (outlet 1) before analysis: fluid.bufchroma~
-    // @blocking 1 can call analysis_done back before outlet() returns,
-    // and seg_chroma/seg_desc should follow the segment they describe
-    outlet(1, "segment", current_id, seg_start, seg_length, ts_ms);
+    if (span <= MAX_SEG_SAMPS) {
+        emit_segment(start, span);
+        return;
+    }
+
+    // Longer than 4s without an onset: a held note, a legato line — or a
+    // pause. Truncating to the first 4s would drop everything sung after
+    // it, so the stretch is cut into consecutive pieces and only the
+    // silent ones are left out.
+    while (span >= MIN_SEG_SAMPS) {
+        var len = span;
+        if (len > MAX_SEG_SAMPS) {
+            len = MAX_SEG_SAMPS;
+            // never leave a tail too short to be a segment
+            if (span - len < MIN_SEG_SAMPS) len = Math.floor(span / 2);
+        }
+        if (compute_time_features(start, len).rms >= SILENCE_RMS) {
+            emit_segment(start, len);
+        }
+        start += len;
+        span  -= len;
+    }
+}
+
+function emit_segment(seg_start, seg_length) {
+    seg_count++;
+    var id = "seg_" + seg_count;
+    var ts_ms = Math.round((seg_start / sr) * 1000);
+
+    // notify other devices (outlet 1) before analysis, so seg_chroma and
+    // seg_desc always follow the segment they describe
+    outlet(1, "segment", id, seg_start, seg_length, ts_ms);
     outlet(1, "onset_notify", seg_count);
 
-    outlet(3, "/ss/onset", current_id, seg_count, ts_ms);
-    outlet(3, "/ss/log/onset", current_id, seg_start, seg_length, ts_ms, seg_count);
+    outlet(3, "/ss/onset", id, seg_count, ts_ms);
+    outlet(3, "/ss/log/onset", id, seg_start, seg_length, ts_ms, seg_count);
     outlet(3, "count", seg_count);
 
-    // trigger chroma analysis on the segment (outlet 0 → fluid.bufchroma~)
-    outlet(0, "startframe",  seg_start);
-    outlet(0, "numframes",   seg_length);
-    outlet(0, "bang");
+    // if analysis_done never came back for the head, do not let one lost
+    // result stop every later phrase from being analysed
+    if (queue.length >= QUEUE_MAX) {
+        post("ss.listener: analysis stalled, dropping " + queue[0].id + "\n");
+        queue.shift();
+        busy = false;
+    }
+    queue.push({ id: id, start: seg_start, length: seg_length });
+    pump();
+}
+
+function pump() {
+    if (busy || queue.length === 0) return;
+    busy = true;
+    chroma_ok = false;
+    p_ok = false;
+    var seg = queue[0];
+    current_id     = seg.id;
+    current_start  = seg.start;
+    current_length = seg.length;
 
     // transient split (outlet 4): compose target first, then run the split
-    outlet(4, "comp", "deststartframe", seg_start);
-    outlet(4, "hpss", "startframe", seg_start);
-    outlet(4, "hpss", "numframes", seg_length);
+    // (non-blocking: hpss_done comes back later, from another event)
+    if (hpss_timer !== null) hpss_timer.cancel();
+    hpss_timer = new Task(hpss_timeout);
+    hpss_timer.schedule(HPSS_TIMEOUT_MS);
+    outlet(4, "comp", "deststartframe", seg.start);
+    outlet(4, "hpss", "startframe", seg.start);
+    outlet(4, "hpss", "numframes", seg.length);
     outlet(4, "hpss", "bang");
+
+    // chroma analysis last (outlet 0 → fluid.bufchroma~): with @blocking 1
+    // analysis_done is called back before this outlet() returns
+    outlet(0, "startframe",  seg.start);
+    outlet(0, "numframes",   seg.length);
+    outlet(0, "bang");
 }
 
 // ── time-domain feature extraction (from audio buffer) ────────
@@ -251,6 +321,44 @@ function compute_chroma_flux(nframes, nchans) {
 // ── called when fluid.buf.chroma~ finishes ─────────────────────
 
 function analysis_done() {
+    if (!busy || queue.length === 0 || chroma_ok) return;
+    chroma_ok = true;
+    read_analysis();
+    advance();
+}
+
+// fluid.bufcompose~ has written the head's percussive part into ss_corpus_p
+function hpss_done() {
+    if (!busy || queue.length === 0 || p_ok) return;
+    p_ok = true;
+    advance();
+}
+
+function hpss_timeout() {
+    hpss_timer = null;
+    if (!busy || p_ok) return;
+    post("ss.listener: transient split did not answer for " + current_id + ", moving on\n");
+    p_ok = true;
+    advance();
+}
+
+function advance() {
+    if (!chroma_ok || !p_ok) return;
+    if (hpss_timer !== null) { hpss_timer.cancel(); hpss_timer = null; }
+    queue.shift();
+    busy = false;
+    pump();
+}
+
+function reset_queue() {
+    queue = [];
+    busy  = false;
+    chroma_ok = false;
+    p_ok = false;
+    if (hpss_timer !== null) { hpss_timer.cancel(); hpss_timer = null; }
+}
+
+function read_analysis() {
     if (!current_id) return;
 
     if (!chroma_buf) chroma_buf = new Buffer("_chroma_temp");
@@ -316,6 +424,7 @@ function clear() {
     seg_count  = 0;
     prev_onset = 0;
     current_id = "";
+    reset_queue();
     outlet(2, "clear");               // clear dataset
     outlet(3, "count", 0);
     post("ss.listener: cleared\n");

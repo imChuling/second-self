@@ -65,7 +65,7 @@ All devices also send OSC to `127.0.0.1:9000` for event logging only.
 1. Load the three devices as above.
 2. Hit **REC** in ss.listener — sing a few phrases.
 3. Play chords on the keyboard — ss.recall queries the growing corpus and plays back harmonically matched segments.
-4. `strategy r` / `a` / `h` in ss.recall switches retrieval mode; `act 1`–`act 4` in ss.autonomy forces an act (transitions also happen on their own, see below).
+4. The retrieval strategy follows the acts (1 mirror, 2 recency, 3–4 harmony). `strategy m` / `r` / `a` / `h` in ss.recall pins one — it then survives act changes, which an ablation run needs — and `strategy auto` follows the acts again. `act 1`–`act 4` in ss.autonomy forces an act (transitions also happen on their own, see below).
 
 ## Offline tests
 
@@ -161,10 +161,11 @@ SS/
 ## Recall strategies
 
 - **R (Random)** — control condition: a random available segment
-- **A (Age+Energy)** — prefers recent available segments (last 60 % of the pool)
+- **A (Recency)** — random among the newer 60 % of the available pool
+- **M (Mirror)** — not an ablation condition: Act 1's behaviour, the newest available phrase
 - **H (Harmony)** — MIDI chord → 12-dim chroma → TIV → kdtree nearest neighbours, then conflict penalty and timbral re-ranking
 
-Acts select the strategy automatically: 1 → R, 2 → A, 3–4 → H.
+Acts select the strategy automatically: 1 → M, 2 → A, 3–4 → H. From autonomy 0.4 a harmony query brings back two, from 0.6 three compatible phrases at once (`set_max_layers 1` turns this off).
 
 ## Memory layers and availability
 
