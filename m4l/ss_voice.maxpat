@@ -236,7 +236,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 134.0, 173.0, 752.0, 376.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"comment" : "playhead",
@@ -294,7 +293,6 @@
 										"classnamespace" : "box",
 										"rect" : [ 90.0, 173.0, 1536.0, 680.0 ],
 										"gridsize" : [ 15.0, 15.0 ],
-										"visible" : 1,
 										"boxes" : [ 											{
 												"box" : 												{
 													"comment" : "playhead (ms, signal)",
@@ -1707,7 +1705,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 134.0, 173.0, 544.0, 496.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"comment" : "dry",
@@ -2253,7 +2250,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 134.0, 173.0, 816.0, 520.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"comment" : "L",
@@ -2828,7 +2824,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 134.0, 173.0, 392.0, 416.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"id" : "obj-1",
@@ -3090,7 +3085,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 134.0, 101.0, 968.0, 901.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"comment" : "dry",
@@ -4283,7 +4277,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 134.0, 173.0, 1056.0, 440.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"comment" : "L",
@@ -5246,7 +5239,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 34.0, 138.0, 1642.0, 736.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"comment" : "words L",
@@ -6291,7 +6283,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 120.0, 120.0, 976.0, 576.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"comment" : "direct L",

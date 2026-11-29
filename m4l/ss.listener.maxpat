@@ -431,7 +431,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 120.0, 120.0, 672.0, 856.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"id" : "obj-4",
@@ -984,7 +983,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 120.0, 106.0, 640.0, 896.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"id" : "obj-12",
@@ -1421,7 +1419,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 120.0, 101.0, 1120.0, 901.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"id" : "obj-5",
@@ -1856,7 +1853,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 120.0, 120.0, 368.0, 280.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"id" : "obj-18",

@@ -331,7 +331,6 @@
 						"classnamespace" : "box",
 						"rect" : [ 120.0, 120.0, 928.0, 392.0 ],
 						"gridsize" : [ 15.0, 15.0 ],
-						"visible" : 1,
 						"boxes" : [ 							{
 								"box" : 								{
 									"id" : "obj-5",
