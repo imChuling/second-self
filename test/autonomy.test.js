@@ -53,10 +53,10 @@ test("dynamics normalization is gain-invariant and neutral on silence", () => {
     assert.equal(silent.dynamics_level, 0.5);
 });
 
-test("1→2 fires after 6 onsets and 15s, not before", () => {
+test("1→2 fires after 6 onsets and 44s, not before", () => {
     const a = fresh();
     for (let i = 0; i < 5; i++) a.onset_notify(i + 1);
-    ticks(a, 200, 0.5);                      // 20s with only 5 onsets
+    ticks(a, 450, 0.5);                      // 45s with only 5 onsets
     assert.equal(a.current_act, 1);
     a.onset_notify(6);
     ticks(a, 1, 0.5);
@@ -64,19 +64,19 @@ test("1→2 fires after 6 onsets and 15s, not before", () => {
     assert.deepEqual(a.__test.last(2, "/ss/log/act").args.slice(0, 3), ["/ss/log/act", 1, 2]);
 });
 
-test("1→2 needs 15s even with enough onsets", () => {
+test("1→2 needs 44s even with enough onsets", () => {
     const a = fresh();                       // loadbang already ticked once (elapsed = 100)
     for (let i = 0; i < 10; i++) a.onset_notify(i + 1);
-    ticks(a, 148, 0.5);                      // elapsed = 14.9s
+    ticks(a, 438, 0.5);                      // elapsed = 43.9s
     assert.equal(a.current_act, 1);
-    ticks(a, 1, 0.5);                        // 15.0s
+    ticks(a, 1, 0.5);                        // 44.0s
     assert.equal(a.current_act, 2);
 });
 
 test("2→3 needs both density and dynamics above threshold", () => {
     const a = fresh();
     a.act(2);
-    ticks(a, 450, 0.6);                      // 45s dense, dynamics neutral 0.5
+    ticks(a, 890, 0.6);                      // 89s dense, dynamics neutral 0.5
     assert.equal(a.current_act, 2);
     for (let i = 0; i < 5; i++) a.dynamics(0.3);   // loudest so far → level 1.0
     ticks(a, 1, 0.6);
@@ -86,9 +86,9 @@ test("2→3 needs both density and dynamics above threshold", () => {
 test("3→4 respects the 8s cooldown after a manual act change", () => {
     const a = fresh();
     a.set_auto_act(0);
-    ticks(a, 950, 0.0);                      // 95s of silence → silence_ratio ≈ 1
+    ticks(a, 1650, 0.0);                     // 165s of silence → silence_ratio ≈ 1
     a.set_auto_act(1);
-    a.act(3);                                // manual override at 95s
+    a.act(3);                                // manual override at 165s
     ticks(a, 79, 0.0);                       // 7.9s later
     assert.equal(a.current_act, 3);
     ticks(a, 1, 0.0);
@@ -132,7 +132,7 @@ test("a quiet singer can reach act 3", () => {
     const a = fresh();
     a.act(2);
     for (let i = 0; i < 5; i++) a.dynamics(0.02);
-    ticks(a, 451, 0.05);                     // 45s of soft continuous singing
+    ticks(a, 891, 0.05);                     // 89s of soft continuous singing
     assert.equal(a.current_act, 3);
 });
 
@@ -151,8 +151,8 @@ test("clear: a new take restarts the arc and every clock", () => {
     assert.equal(a.total_silence_ms, 0);
     assert.equal(a.onset_count, 0);
     for (let i = 0; i < 6; i++) a.onset_notify(i + 1);
-    ticks(a, 149, 0.5);
-    assert.equal(a.current_act, 1, "15s are counted from the take, not from loading");
+    ticks(a, 439, 0.5);
+    assert.equal(a.current_act, 1, "44s are counted from the take, not from loading");
     ticks(a, 1, 0.5);
     assert.equal(a.current_act, 2);
 });
@@ -162,4 +162,17 @@ test("clear in act 1 still re-announces the act", () => {
     a.__test.clearOut();
     a.clear();
     assert.equal(a.__test.last(1).args[0], 1);
+});
+
+test("silence is relative: a quiet mic still counts as singing; steady leakage counts as silence", () => {
+    const a = fresh();
+    for (let i = 0; i < 80; i++) a.density(0.0003);          // a quiet room, 8 s
+    for (let i = 0; i < 20; i++) a.density(0.006);           // she sings into a weak built-in mic
+    assert.ok(a.vocal_density > 0.9, "quiet singing is singing: " + a.vocal_density);
+    assert.equal(a.silence_ms, 0);
+    const b = fresh();
+    for (let i = 0; i < 20; i++) b.density(0.3);             // she sang loud
+    for (let i = 0; i < 120; i++) b.density(0.01);           // then only accompaniment leaking in
+    assert.ok(b.vocal_density < 0.1, "leakage is not singing: " + b.vocal_density);
+    assert.ok(b.silence_ms >= 2000);
 });

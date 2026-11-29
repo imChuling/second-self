@@ -54,7 +54,14 @@ var autonomy    = 0.10;
 var vocal_density   = 0.0;   // 0 = silence, 1 = continuous singing
 var silence_ms      = 0;     // how long since last sound (tracked internally)
 var dynamics_level  = 0.5;   // current loudness 0-1
-var SILENCE_AMP     = 0.01;  // amplitude below this = silence
+// Silence is relative to tonight, like the gate in ss.listener: a peak is
+// "voice" when it is 10 dB over the quietest level of the last 8s (the room,
+// accompaniment leaking into the mic) and no more than 24 dB under her
+// loudest moment. A fixed amplitude would depend on the mic and its gain.
+var SILENCE_MIN     = 0.002;
+var amp_floor       = 0.003;
+var amp_peak        = 0.01;
+var amp_hist        = [];     // last 8 s of peaks (80 ticks)
 var density_history = [];    // ring buffer for smoothed density
 var DENSITY_SMOOTH  = 20;    // smooth over 20 ticks = 2 seconds at 100ms metro
 
@@ -80,13 +87,18 @@ var last_act_change_ms = 0;   // prevent rapid-fire transitions
 var ACT_COOLDOWN_MS  = 8000;  // minimum time between auto-transitions
 
 // transition thresholds (tunable)
+// The earliest times follow the form of the song (65 BPM, a bar is 3.69s):
+// 4 bars of introduction, then four sung sections of 8, 8, 16 and 16 bars
+// with 4 bars of rest between them. The first three end at 44.3s, 88.6s
+// and 162.5s; each act may begin in the rest that follows, and what she
+// then does decides when it does begin.
 var ACT_THRESHOLDS = {
     // act 1→2: enough material accumulated (onset density establishes presence)
-    to_2: { min_onsets: 6, min_elapsed_ms: 15000 },
+    to_2: { min_onsets: 6, min_elapsed_ms: 44000 },
     // act 2→3: performance intensifies (high density + dynamics)
-    to_3: { density_above: 0.45, dynamics_above: 0.55, min_elapsed_ms: 45000 },
+    to_3: { density_above: 0.45, dynamics_above: 0.55, min_elapsed_ms: 89000 },
     // act 3→4: performer yields (sustained silence or density drop after peak)
-    to_4: { silence_ratio_above: 0.35, density_below: 0.2, min_elapsed_ms: 90000 }
+    to_4: { silence_ratio_above: 0.35, density_below: 0.2, min_elapsed_ms: 162000 }
 };
 
 // ── act control ────────────────────────────────────────────────
@@ -105,6 +117,8 @@ function act(n) {
     }
 }
 
+function in_level() {}            // on the ss_segment bus, for ss.recall
+
 function onset_notify() {
     onset_count++;
     onset_times.push(elapsed_ms);
@@ -122,8 +136,20 @@ function set_auto_act(v) {
 // that scales with mic gain (a quiet singer could never reach act 3, and
 // "density < 0.2" would always hold), so each tick only counts as voiced
 // or not: vocal_density = share of the last 2s with voice.
+function silence_amp() {
+    return Math.max(SILENCE_MIN, amp_floor * 3.16, amp_peak * 0.06);
+}
+
 function density(v) {
     v = Math.max(0, Math.min(1, v));
+    amp_peak = Math.max(v, Math.max(0.01, amp_peak * 0.9985));    // ~1 min memory
+    amp_hist.push(v);
+    if (amp_hist.length > 80) amp_hist.shift();
+    var lo = v;
+    for (var k = 0; k < amp_hist.length; k++) if (amp_hist[k] < lo) lo = amp_hist[k];
+    amp_floor += (lo - amp_floor) * (lo < amp_floor ? 0.3 : 0.05);
+    amp_floor = Math.min(amp_floor, amp_peak * 0.1);
+    var SILENCE_AMP = silence_amp();
     density_history.push(v >= SILENCE_AMP ? 1 : 0);
     if (density_history.length > DENSITY_SMOOTH) density_history.shift();
     var sum = 0;

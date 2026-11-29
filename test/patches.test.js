@@ -128,3 +128,38 @@ test("no Pd-only objects", () => {
         assert.ok(!PD.has(name), f + ": [" + b.text + "] is a Pd object");
     }
 });
+
+test("the text in every patch is in English: no CJK characters in comments or object boxes", () => {
+    PATCHES.forEach(file => patchers(file).forEach(({ where, patcher }) => {
+        (patcher.boxes || []).forEach(b => {
+            ["text", "comment", "annotation"].forEach(k => {
+                if (typeof b.box[k] === "string")
+                    assert.ok(!/[⺀-鿿＀-￯]/.test(b.box[k]), where + " " + b.box.id + ": " + b.box[k].slice(0, 60));
+            });
+        });
+    }));
+});
+
+test("comments are labels, not paragraphs: one to three short lines, and no step lists or number badges", () => {
+    PATCHES.forEach(file => patchers(file).forEach(({ where, patcher }) => {
+        const ends = new Set();
+        (patcher.lines || []).forEach(l => { ends.add(l.patchline.source[0]); ends.add(l.patchline.destination[0]); });
+        (patcher.boxes || []).map(b => b.box).filter(b => b.maxclass === "comment" && !ends.has(b.id)).forEach(b => {
+            const lines = b.text.split("\n");
+            assert.ok(lines.length <= 3, where + ": " + b.text.slice(0, 40));
+            lines.forEach(l => assert.ok(l.length <= 72, where + ": " + l));
+            assert.ok(!/^\d+$/.test(b.text) && !/^READ IN ORDER/.test(b.text), where + ": " + b.text.slice(0, 40));
+        });
+    }));
+});
+
+test("patches read as hand-made: plain object ids, plain characters in comments, hover text on every inlet and outlet", () => {
+    PATCHES.forEach(file => patchers(file).forEach(({ where, patcher }) => {
+        (patcher.boxes || []).forEach(b => {
+            assert.ok(/^obj-\d+$/.test(b.box.id), where + ": id " + b.box.id);
+            if (b.box.maxclass === "comment") assert.ok(/^[\x00-\x7f]*$/.test(b.box.text), where + ": " + b.box.text.slice(0, 50));
+            if (where !== file && (b.box.maxclass === "inlet" || b.box.maxclass === "outlet"))
+                assert.ok(b.box.comment, where + ": an " + b.box.maxclass + " without hover text");
+        });
+    }));
+});

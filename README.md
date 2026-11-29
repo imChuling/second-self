@@ -9,14 +9,14 @@ Three Max for Live devices, no neural inference, no discrete GPU (M2 MacBook Air
 - Ableton Live 12 (with Max for Live / Max 8.6+)
 - [FluCoMa toolkit](https://www.flucoma.org/download/) v1.0.9+ for Max (BSD-3, free)
 - Audio interface + mic
-- MIDI keyboard (chord input to ss.recall)
+- A MIDI clip with the song's chords on ss.recall's track (optional; a keyboard works too)
 - Python 3 + `python-osc` (event logging: `pip install python-osc`)
 - Node.js 18+ (only for running the offline tests)
 
 ### FluCoMa
 
 1. Download the FluCoMa Max package from https://www.flucoma.org/download/
-2. Unzip into `~/Documents/Max 8/Packages/`
+2. Unzip into `~/Documents/Max 9/Packages/` (`Max 8` for Live 12.0)
 3. Restart Max/Ableton — verify by creating a `fluid.onsetslice~` object in a blank patcher
 
 ## Devices
@@ -25,24 +25,27 @@ Three Max for Live devices, no neural inference, no discrete GPU (M2 MacBook Air
 |--------|----------|-------|---------|
 | `ss.listener` | Audio Effect | vocal audio track | records into `ss_corpus`, detects onsets, extracts chroma + timbral descriptors, builds the kdtree |
 | `ss.autonomy` | Audio Effect | same vocal track, after ss.listener | amplitude → autonomy level; four-act state machine with semi-autonomous transitions |
-| `ss.recall` | **Instrument** | MIDI track (keyboard input) | MIDI chord → TIV query → kdtree → timbral re-rank → 8-voice stereo playback; owns the memory-layer model |
+| `ss.recall` | **Instrument** | MIDI track (chord clip) | answers the end of each sung phrase: harmony in force → TIV query → kdtree → timbral re-rank → 8-voice stereo playback; owns the memory-layer model |
 
 `ss_voice.maxpat` (the `poly~` voice), `ss_sieve.maxpat` and `ss_reverb.maxpat` are abstractions used by ss.recall, not devices. Naming: `ss.<name>.maxpat` = device, `ss_<name>.maxpat` = abstraction, `ss_<name>_logic.js` = the device's logic.
 
 ### Loading into Live
 
-Live only loads `.amxd`, not `.maxpat`. For each device:
+Live only loads `.amxd`, not `.maxpat`. Build the devices and drag them in:
 
-1. Drop an empty **Max Audio Effect** (listener, autonomy) or **Max Instrument** (recall) from Live's browser onto the right track.
-2. Click the device's **Edit** button to open it in Max, delete the default contents, and paste in the contents of the corresponding `m4l/ss.<name>.maxpat` (open it in Max, Select All, Copy).
-3. **Save As… into this repo's `m4l/` folder** (e.g. `m4l/ss.listener.amxd`). The `js`, `poly~` and `pfft~` objects look for `ss_<name>_logic.js`, `ss_voice.maxpat`, `ss_sieve.maxpat` and `ss_reverb.maxpat` next to the device, so saving there means nothing has to be copied. If you save elsewhere, copy those files alongside the `.amxd`.
+```bash
+python3 tools/make_amxd.py
+```
+
+This writes `m4l/ss.<name>.amxd` next to the patches, where the `js`, `poly~` and `pfft~` objects find their files. Drag them in once: `ss.listener` and `ss.autonomy` on the vocal track in that order, `ss.recall` on a MIDI track. A Live Set stores a path to each `.amxd`, not the device itself, so after a rebuild **reopen the Set** and it loads the new devices; there is no need to drag them in again. Never use *Collect All and Save* on the show Set: it copies the devices into the project folder and later rebuilds no longer reach it.
 
 ### Routing
 
-- Mic → vocal audio track → `ss.listener` → `ss.autonomy` → main out (both pass audio through)
-- MIDI keyboard → MIDI track → `ss.recall` → main out (the ghost)
+- Mic → vocal audio track (**Monitor: In**, or the devices hear nothing) → `ss.listener` → `ss.autonomy` → main out (both pass audio through)
+- Backing loop on its own audio track
+- Chord clip → MIDI track → `ss.recall` → main out (the ghost). The clip is silent: its notes only tell the ghost which chord is sounding. Use plain triads even if the backing plays extended chords — a 9th or 13th chord covers most of the scale and leaves the ghost nothing to tell apart or take away.
 - The sample rate is read automatically when a device loads (any rate works). If you change Live's sample rate afterwards, reload the devices.
-- Wear headphones: the ghost coming out of speakers gets recorded back into the corpus.
+- Wear headphones or in-ears. With speakers the ghost is recorded back into the memory, and the act 2 shadow can feed back: run the leak test below.
 - **Start Live's transport** at the song's tempo: recalls are released on the next beat (`metro 4n @quantize 4n`). If the transport is stopped, each recall plays after a 1.5 s fallback instead. The `sync` toggle on the device (or `set_beat_sync 0`) disables quantization; `set_beat_timeout <ms>` changes the fallback.
 
 ### Inter-device communication
@@ -51,7 +54,7 @@ Plain Max `send`/`receive`, no OSC:
 
 | Name | Direction | Messages |
 |------|-----------|----------|
-| `ss_segment` | listener → recall, autonomy | `segment <id> <start> <len> <ts_ms>`, `onset_notify <count>`, `seg_chroma <id> <c0..c11>`, `seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>` |
+| `ss_segment` | listener → recall, autonomy | `segment <id> <start> <len> <ts_ms>`, `onset_notify <count>`, `seg_chroma <id> <c0..c11>`, `seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>`, `seg_ready <id> <p_ok> <phrase>`, `clear` |
 | `ss_autonomy` | autonomy → recall | float 0–1 every 100 ms (also recall's clock) |
 | `ss_act` | autonomy → recall | int 1–4 |
 
@@ -59,11 +62,36 @@ Plain Max `send`/`receive`, no OSC:
 
 All devices also send OSC to `127.0.0.1:9000` for event logging only.
 
+## On stage
+
+The status line on `ss.recall` (second row) names the first thing that is missing; fix it and it moves on to the next.
+
+| Status line | What to do |
+|---|---|
+| `no input: load ss.listener on the vocal track` | `ss.listener` is missing, or the audio engine is off |
+| `silent input: vocal track Monitor In?` | set the vocal track's Monitor to **In**, check the mic input |
+| `no clock: load ss.autonomy after ss.listener` | `ss.autonomy` is missing from the vocal track |
+| `waiting for the audio engine` | the pitch shifter has not reported yet; turn the audio engine on |
+| `ready: press play` | everything is in place |
+| `no chords: start the chord clip on this track` | the transport runs but the chord clip on the `ss.recall` track does not |
+| `running: act N` | a take is running |
+| `GHOST MUTED` | the `mute` switch is on |
+
+**Once, at soundcheck** (only with speakers): turn REC on, sing one line, stop and stay silent, press `leak_test`. The line under the ablation row shows the result: `shadow on`, `at n%` (turned down) or `OFF`. The measurement holds for every take until the Set is reopened.
+
+**Each take:** with AUTO on, Live's play starts the take (REC follows the transport) and resets the acts, the memory and the guards; stop ends it, and the ghost fades within 2.5 beats. `ss.autonomy` shows the act.
+
+**If something goes wrong:** `mute` fades the ghost at once and keeps it silent until it is switched off. It is a Live parameter: map a foot switch to it (CMD-M). It is saved with the Set, so check that the status line does not say `GHOST MUTED` before the show.
+
+**After a change to the patches or the logic:** `python3 tools/make_amxd.py`, then reopen the Set. A change to a `_logic.js` file alone reloads by itself (`@autowatch 1`).
+
+**Logging** (optional): `python3 tools/osc_logger.py` in a terminal before the take.
+
 ## Quick test (audio only)
 
 1. Load the three devices as above.
 2. Hit **REC** in ss.listener — sing a few phrases.
-3. Play chords on the keyboard — ss.recall queries the growing corpus and plays back harmonically matched segments.
+3. Stop at the end of a phrase — from act 2 on, ss.recall answers with an earlier phrase. With a chord clip looping on its track the phrase returns over the chord it was sung on, at the same offset into it; without one it is chosen by the harmony of what you just sang. `set_trigger chord` makes it answer MIDI chords instead.
 4. The retrieval strategy follows the acts (1 mirror, 2 recency, 3–4 harmony). `strategy m` / `r` / `a` / `h` in ss.recall pins one — it then survives act changes, which an ablation run needs — and `strategy auto` follows the acts again. `act 1`–`act 4` in ss.autonomy forces an act (transitions also happen on their own, see below).
 
 ## Offline tests
@@ -103,6 +131,7 @@ MIDI ──► [ss.recall]   chord → chroma → TIV → kdtree k=5 → conflic
                        memory layers: immediate / origin / recent / old, gated by act + autonomy
                        acts 3–4: when she stops playing, the ghost continues her chord progression
                        voice: one layer of form leaves per act (words → body → the voice itself)
+                       subtractive harmonization: the less a phrase fits the chord, the more of it is sieved away
 All devices ──► OSC 127.0.0.1:9000 ──► tools/osc_logger.py
 ```
 
@@ -151,7 +180,7 @@ SS/
 
 | Address | Args |
 |---------|------|
-| `/ss/log/recall` | seg_id strategy voice autonomy pan dur_ms tension source (chord/proactive/assoc) |
+| `/ss/log/recall` | seg_id strategy voice autonomy pan dur_ms tension source (phrase/chord/proactive/assoc/layer/fallback) |
 | `/ss/log/act` | prev_act new_act name autonomy |
 | `/ss/log/autonomy` | autonomy act vocal_density silence_ms dynamics |
 | `/ss/log/onset` | seg_id start_samp length_samp timestamp_ms count |
@@ -177,7 +206,7 @@ Acts select the strategy automatically: 1 → M, 2 → A, 3–4 → H. From auto
 | Recent | age 5–60 s | always |
 | Old | age > 60 s | autonomy > 0.4 |
 
-Classification order matters: a segment from the first 30 s is *immediate* while fresh and only becomes *origin* afterwards. No eviction — `record~` is non-looping, so after five minutes recording stops and no segment ever points at overwritten audio.
+Classification order matters: a segment from the first 30 s is *immediate* while fresh and only becomes *origin* afterwards. No eviction — `record~` is non-looping, so after eight minutes recording stops and no segment ever points at overwritten audio.
 
 ## Act transitions
 
@@ -185,8 +214,8 @@ Forward-only, 8 s cooldown, toggle with `set_auto_act 0/1`, retune with `set_thr
 
 | Transition | Condition |
 |------------|-----------|
-| 1→2 | ≥ 6 onsets and ≥ 15 s |
-| 2→3 | density > 0.45 and dynamics > 0.55 and ≥ 45 s |
-| 3→4 | (silence ratio > 0.35 or density < 0.2) and ≥ 90 s |
+| 1→2 | ≥ 6 onsets and ≥ 44 s |
+| 2→3 | density > 0.45 and dynamics > 0.55 and ≥ 89 s |
+| 3→4 | (silence ratio > 0.35 or density < 0.2) and ≥ 162 s |
 
 `dynamics` is RMS divided by a slowly decaying running peak, so thresholds are relative to the loudest moment of this performance, not to mic gain.

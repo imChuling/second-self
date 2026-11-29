@@ -99,10 +99,12 @@ test("analysis is serialized: a second segment waits until both analyses of the 
     l.analysis_done();
     assert.equal(l.__test.last(1, "seg_chroma").args[1], "seg_1");
     assert.equal(l.__test.calls(0, "bang").length, 1, "seg_1's transient split is still running");
+    l.__test.advance(150);                   // the split waits for the audio after the segment
     assert.equal(l.__test.calls(4, "hpss").filter(c => c.args[1] === "bang").length, 1);
     l.hpss_done();
     assert.equal(l.__test.calls(0, "bang").length, 2, "seg_2 starts once seg_1 is complete");
     assert.equal(l.__test.last(0, "startframe").args[1], Math.round(P(3) * BUF_SAMPS));
+    l.__test.advance(150);
     assert.equal(l.__test.last(4, "comp").args[2], Math.round(P(3) * BUF_SAMPS), "compose target follows the head");
     l.hpss_done();                           // order does not matter
     l.analysis_done();
@@ -258,18 +260,65 @@ test("set_samplerate: ignores adstatus menu messages, accepts a positive number"
 
 test("onset: each segment is split into a time-aligned transient buffer (ss_corpus_p)", () => {
     const l = fresh();
+    const pad = Math.round(SR * 0.085);
     l.onset(P(3));
-    const start = 0, len = Math.round(P(3) * BUF_SAMPS);
-    const four = l.__test.calls(4).map(c => c.args);
-    assert.deepEqual(four, [
-        ["comp", "deststartframe", start],
-        ["hpss", "startframe", start],
-        ["hpss", "numframes", len],
+    const len = Math.round(P(3) * BUF_SAMPS);
+    assert.equal(l.__test.calls(4).length, 0, "the audio after the segment is not recorded yet");
+    l.__test.advance(150);
+    assert.deepEqual(l.__test.calls(4).map(c => Array.from(c.args)), [
+        ["comp", "startframe", 0],              // first segment: nothing before it
+        ["comp", "numframes", len],
+        ["comp", "deststartframe", 0],
+        ["hpss", "startframe", 0],
+        ["hpss", "numframes", len + pad],
         ["hpss", "bang"]
     ]);
+    done(l);
     l.__test.clearOut();
     l.onset(P(3.15));                  // too short: no split either
+    l.__test.advance(150);
     assert.equal(l.__test.calls(4).length, 0);
+});
+
+test("split: computed with context on both sides, only the segment is written", () => {
+    const l = fresh();
+    const pad = Math.round(SR * 0.085);
+    l.onset(P(3)); done(l);
+    l.__test.clearOut();
+    l.onset(P(5));
+    l.level(0.2, P(5.2));                    // the recording is already past the padding
+    l.__test.advance(150);
+    const start = Math.round(P(3) * BUF_SAMPS), len = Math.round(P(5) * BUF_SAMPS) - start;
+    assert.deepEqual(l.__test.calls(4).map(c => Array.from(c.args)), [
+        ["comp", "startframe", pad],
+        ["comp", "numframes", len],
+        ["comp", "deststartframe", start],
+        ["hpss", "startframe", start - pad],
+        ["hpss", "numframes", len + 2 * pad],
+        ["hpss", "bang"]
+    ]);
+});
+
+test("split: the last segment of a take has nothing after it", () => {
+    const l = fresh();
+    const pad = Math.round(SR * 0.085);
+    l.onset(P(3)); done(l);
+    l.__test.clearOut();
+    l.stop(P(5));
+    const start = Math.round(P(3) * BUF_SAMPS), len = Math.round(P(5) * BUF_SAMPS) - start;
+    const hp = l.__test.calls(4, "hpss").map(c => Array.from(c.args));
+    assert.deepEqual(hp[1], ["hpss", "numframes", len + pad], "context before only, and no waiting");
+});
+
+test("split: an answer for the head cancels a split that has not started", () => {
+    const l = fresh();
+    l.onset(P(3));
+    l.onset(P(6));
+    done(l);                                 // seg_1 finished before its split ran
+    l.__test.clearOut();
+    l.__test.advance(150);
+    const starts = l.__test.calls(4, "comp").filter(c => c.args[1] === "deststartframe").map(c => c.args[2]);
+    assert.deepEqual(starts, [Math.round(P(3) * BUF_SAMPS)], "only seg_2's split runs");
 });
 
 test("seg_ready: sent once both analyses are in, with p_ok 0 after a split timeout", () => {
@@ -280,8 +329,144 @@ test("seg_ready: sent once both analyses are in, with p_ok 0 after a split timeo
     l.analysis_done();
     assert.equal(l.__test.calls(1, "seg_ready").length, 0, "not before the split");
     l.hpss_done();
-    assert.deepEqual(Array.from(l.__test.last(1, "seg_ready").args), ["seg_ready", "seg_1", 1]);
+    assert.deepEqual(Array.from(l.__test.last(1, "seg_ready").args), ["seg_ready", "seg_1", 1, 0]);
     l.analysis_done();
     l.__test.advance(3100);                                   // split never answers
-    assert.deepEqual(Array.from(l.__test.last(1, "seg_ready").args), ["seg_ready", "seg_2", 0]);
+    assert.deepEqual(Array.from(l.__test.last(1, "seg_ready").args), ["seg_ready", "seg_2", 0, 0]);
+});
+
+// ── phrase ends from the level gate ───────────────────────────
+
+// feed level messages: rms for `ms` milliseconds, record position advancing in real time
+function sing(l, rms, ms, t0) {
+    for (let t = 0; t < ms; t += 20) l.level(rms, P((t0 + t) / 1000));
+    return t0 + ms;
+}
+
+test("gate: the threshold follows the room and the loudest moment, not a fixed number", () => {
+    const l = fresh();
+    sing(l, 0.0002, 3000, 0);                         // a quiet room
+    const quiet = l.gate_threshold();
+    assert.ok(quiet < 0.0015, "quiet room: " + quiet);
+    sing(l, 0.05, 1000, 3000);                        // she sings once
+    sing(l, 0.004, 10000, 4000);                      // then only accompaniment leaking into the mic
+    const leak = l.gate_threshold();
+    assert.ok(leak > 0.004, "after 8 s the leakage is under the gate: " + leak);
+    assert.equal(l.gate_open, false);
+    sing(l, 0.2, 500, 14000);                          // she sings loud once
+    assert.ok(l.gate_threshold() >= 0.2 * 0.06 - 1e-12, "never more than 24 dB under her loudest");
+    assert.equal(l.__test.last(3, "gate").args[0], "gate", "the threshold goes to the onset gate");
+});
+
+test("phrase end: 400ms under the gate closes the phrase at once, flagged for the ghost", () => {
+    const l = fresh();
+    let t = sing(l, 0.0005, 1000, 0);                 // room
+    t = sing(l, 0.05, 2000, t);                       // a 2 s phrase from 1.0 s
+    assert.equal(l.__test.calls(1, "segment").length, 0, "nothing yet while she sings");
+    t = sing(l, 0.0005, 380, t);
+    assert.equal(l.__test.calls(1, "segment").length, 0, "not before 400ms");
+    t = sing(l, 0.0005, 40, t);
+    const seg = l.__test.last(1, "segment").args;
+    assert.equal(seg[1], "seg_1");
+    const startS = seg[2] / SR, endS = (seg[2] + seg[3]) / SR;
+    assert.ok(Math.abs(startS - 0.96) < 0.03, "starts with the phrase (40ms pre-roll): " + startS);
+    assert.ok(Math.abs(endS - 3.1) < 0.03, "ends 100ms after her voice fell: " + endS);
+    done(l);
+    assert.deepEqual(Array.from(l.__test.last(1, "seg_ready").args), ["seg_ready", "seg_1", 1, 1]);
+});
+
+test("phrase end: the rest is not a segment; the next phrase starts where she starts", () => {
+    const l = fresh();
+    let t = sing(l, 0.05, 1500, 0);
+    t = sing(l, 0.0005, 3000, t);                     // 3 s rest
+    t = sing(l, 0.05, 1500, t);                       // next phrase at 4.5 s
+    t = sing(l, 0.0005, 500, t);
+    const segs = l.__test.calls(1, "segment").map(c => c.args);
+    assert.equal(segs.length, 2, "two phrases, no rest segment");
+    assert.ok(Math.abs(segs[1][2] / SR - 4.46) < 0.03, "second phrase starts at her voice: " + segs[1][2] / SR);
+});
+
+test("phrase end: onsets inside a phrase still cut segments; only the last carries the flag", () => {
+    const l = fresh();
+    let t = sing(l, 0.05, 1000, 0);
+    l.onset(P(1.0)); t = sing(l, 0.05, 1000, t);
+    l.onset(P(2.0)); t = sing(l, 0.05, 1000, t);
+    t = sing(l, 0.0005, 500, t);
+    const ids = l.__test.calls(1, "segment").map(c => c.args[1]);
+    assert.deepEqual(ids, ["seg_1", "seg_2", "seg_3"]);
+    done(l); done(l); done(l);
+    const flags = l.__test.calls(1, "seg_ready").map(c => c.args[3]);
+    assert.deepEqual(flags, [0, 0, 1]);
+});
+
+test("stop during a rest does not invent a segment; set_phrase_gap changes the wait", () => {
+    const l = fresh();
+    let t = sing(l, 0.05, 1500, 0);
+    t = sing(l, 0.0005, 600, t);
+    const n = l.__test.calls(1, "segment").length;
+    l.stop(P(t / 1000 + 2));
+    assert.equal(l.__test.calls(1, "segment").length, n);
+    const m = fresh();
+    m.set_phrase_gap(800);
+    let u = sing(m, 0.05, 1500, 0);
+    u = sing(m, 0.0005, 600, u);
+    assert.equal(m.__test.calls(1, "segment").length, 0, "800ms gap: not yet");
+});
+
+test("phrase end works with accompaniment leaking into the mic", () => {
+    const l = fresh();
+    let t = sing(l, 0.004, 9000, 0);                  // leak only
+    t = sing(l, 0.04, 2000, t);                       // she sings over it: now the leak is learnable
+    t = sing(l, 0.004, 9000, t);                      // leak again
+    const n = l.__test.calls(1, "segment").length;
+    t = sing(l, 0.04, 2000, t);                       // next phrase
+    t = sing(l, 0.004, 500, t);
+    const segs = l.__test.calls(1, "segment").map(c => c.args);
+    assert.equal(segs.length, n + 1, "the phrase over the leak ends on its own, without the leak in it");
+    assert.ok(segs[segs.length - 1][3] / SR < 2.3, "length " + segs[segs.length - 1][3] / SR);
+});
+
+test("phrase end right after an onset: the last segment carries the phrase (flag or phrase_end)", () => {
+    const l = fresh();
+    let t = sing(l, 0.05, 2000, 0);
+    l.onset(P(1.9));                                  // an onset 100 ms before she stops
+    t = sing(l, 0.0005, 500, t);
+    assert.equal(l.__test.calls(1, "segment").length, 1, "no stub after the onset");
+    done(l);
+    assert.equal(l.__test.last(1, "seg_ready").args[3], 1, "still queued: flagged before it is announced");
+    const m = fresh();
+    let u = sing(m, 0.05, 2000, 0);
+    m.onset(P(1.9));
+    done(m);                                          // already announced ready, without the flag
+    u = sing(m, 0.0005, 500, u);
+    assert.deepEqual(Array.from(m.__test.last(1, "phrase_end").args), ["phrase_end", "seg_1"]);
+});
+
+test("phrase_begin / phrase_stop: recall is told when she starts and when she has stopped", () => {
+    const l = fresh();
+    sing(l, 0.2, 2000, 0);
+    sing(l, 0.0001, 1000, 2000);                             // she stops: the gap passes
+    assert.equal(l.__test.calls(1, "phrase_stop").length, 1);
+    const n = l.__test.calls(1, "phrase_begin").length;
+    sing(l, 0.2, 500, 3000);
+    assert.equal(l.__test.calls(1, "phrase_begin").length, n + 1);
+    const at = l.__test.last(1, "phrase_begin").args[1];
+    assert.ok(at > 2.9 * SR && at <= 3.02 * SR, "where the new phrase begins in the recording: " + at / SR);
+});
+
+test("guards: the input level goes out ten times a second, and a phrase that never closes lets the sing-along voice go", () => {
+    const l = fresh();
+    sing(l, 0.2, 1000, 0);
+    const n = l.__test.calls(1, "in_level").length;
+    assert.ok(n >= 9 && n <= 11, "one in five level reports: " + n);
+    assert.equal(l.__test.last(1, "in_level").args[1], 0.2);
+    assert.equal(l.__test.calls(1, "phrase_stop").length, 0);
+    sing(l, 0.2, 7500, 1000);                                // 8.5 s without a gap: not a phrase any more
+    assert.equal(l.__test.calls(1, "phrase_stop").length, 1, "told once");
+    sing(l, 0.2, 3000, 8500);
+    assert.equal(l.__test.calls(1, "phrase_stop").length, 1, "and not again while it stays open");
+    sing(l, 0.0001, 1000, 11500);                            // it does close: the usual stop
+    sing(l, 0.2, 500, 12500);
+    sing(l, 0.2, 8200, 13000);
+    assert.equal(l.__test.calls(1, "phrase_stop").length, 3, "a new phrase is watched again");
 });

@@ -26,3 +26,8 @@ logs/*.csv
 # IDE
 .vscode/
 .idea/
+
+# Local audio and MIDI material (not code)
+m4l/*.mp3
+m4l/*.asd
+data/*.mid
