@@ -163,3 +163,21 @@ test("patches read as hand-made: plain object ids, plain characters in comments,
         });
     }));
 });
+
+// a named link to another patch must say where its other end is
+test("every s / r / buffer~ / fluid.dataset~ / fluid.kdtree~ named ss_* has an arrow label near it", () => {
+    const LINK = /^(s|send|r|receive|buffer~|fluid\.dataset~|fluid\.kdtree~)\s+ss_/;
+    const centre = r => [r[0] + r[2] / 2, r[1] + r[3] / 2];
+    PATCHES.forEach(file => patchers(file).forEach(({ where, patcher }) => {
+        const all = (patcher.boxes || []).map(b => b.box);
+        const labels = all.filter(b => b.maxclass === "comment" && /->|<-/.test(b.text || ""));
+        all.filter(b => b.maxclass === "newobj" && LINK.test(b.text || "")).forEach(b => {
+            const [x, y] = centre(b.patching_rect);
+            const near = labels.some(c => {
+                const [cx, cy] = centre(c.patching_rect);
+                return Math.hypot(cx - x, cy - y) <= 200;
+            });
+            assert.ok(near, where + ": [" + b.text + "] has no -> / <- label within 200 px");
+        });
+    }));
+});
