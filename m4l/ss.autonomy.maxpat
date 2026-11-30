@@ -64,21 +64,6 @@
 				"box" : 				{
 					"background" : 1,
 					"bgcolor" : [ 0.5, 0.5, 0.5, 0.09 ],
-					"id" : "obj-3003",
-					"maxclass" : "panel",
-					"mode" : 0,
-					"numinlets" : 1,
-					"numoutlets" : 0,
-					"patching_rect" : [ 440.0, 68.0, 111.0, 58.0 ],
-					"rounded" : 4,
-					"varname" : "band_3"
-				}
-
-			}
-, 			{
-				"box" : 				{
-					"background" : 1,
-					"bgcolor" : [ 0.5, 0.5, 0.5, 0.09 ],
 					"id" : "obj-3002",
 					"maxclass" : "panel",
 					"mode" : 0,
@@ -130,18 +115,6 @@
 					"numoutlets" : 0,
 					"patching_rect" : [ 16.0, 16.0, 312.399999999999977, 20.0 ],
 					"text" : "ss.autonomy: four acts, autonomy 0 to 1"
-				}
-
-			}
-, 			{
-				"box" : 				{
-					"id" : "obj-2",
-					"maxclass" : "newobj",
-					"numinlets" : 1,
-					"numoutlets" : 3,
-					"outlettype" : [ "bang", "int", "int" ],
-					"patching_rect" : [ 448.0, 96.0, 95.0, 22.0 ],
-					"text" : "live.thisdevice"
 				}
 
 			}
@@ -1112,18 +1085,6 @@
 					"patching_rect" : [ 116.0, 238.0, 64.0, 20.0 ],
 					"text" : "LOGIC",
 					"varname" : "band_label_2"
-				}
-
-			}
-, 			{
-				"box" : 				{
-					"id" : "obj-3103",
-					"maxclass" : "comment",
-					"numinlets" : 1,
-					"numoutlets" : 0,
-					"patching_rect" : [ 444.0, 70.0, 72.0, 20.0 ],
-					"text" : "DEVICE",
-					"varname" : "band_label_3"
 				}
 
 			}
