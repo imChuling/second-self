@@ -168,7 +168,6 @@ SS/
 │   └── ss_reverb.maxpat        shared reverb (MSP feedback delay network)
 ├── test/                       node test suite + Max stubs
 ├── tools/osc_logger.py         OSC → CSV
-├── docs/                       project brief, research notes, paper skeleton
 ├── data/                       test audio (gitignored)
 ├── logs/                       rehearsal event logs (gitignored)
 ├── CHANGELOG.md                engineering decisions, with the why
