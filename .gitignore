@@ -19,6 +19,7 @@ __pycache__/
 data/*.wav
 data/*.aif
 data/*.mp3
+data/formant_ab/
 
 # Logs are generated per session
 logs/*.csv
