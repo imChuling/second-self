@@ -1,16 +1,15 @@
-// Minimal stand-ins for the Max 8 js globals used by m4l/*_logic.js,
-// so the logic can run under plain node. Only the surface the scripts
-// actually touch is implemented.
+// - Stand-ins for the Max 8 js globals used by m4l/*_logic.js, so they run under node.
+// - Only what the scripts touch.
 
 "use strict";
 
 function makeSandbox(opts) {
     opts = opts || {};
     var out = [];            // every outlet() call: { outlet, args }
-    var posts = [];          // every post() call
-    var tasks = [];          // pending Task objects
+    var posts = [];
+    var tasks = [];
     var now = 0;             // scheduler clock in ms
-    var buffers = {};        // name → { channels, frames, data[ch][frame] }
+    var buffers = {};        // name -> { channels, frames, data[ch][frame] }
 
     function getBuffer(name) {
         if (!buffers[name]) buffers[name] = { channels: 1, frames: 0, data: [[]] };
@@ -79,8 +78,7 @@ function makeSandbox(opts) {
         fire.forEach(function (t) { t.fn(); });
     }
 
-    // Deliberately only what Max 8's js actually provides. Max has no
-    // sample-rate global, so none is defined here — referencing one must fail.
+    // - Max js has no sample-rate global: none here, so a reference to one fails.
     var sandbox = {
         Buffer: Buffer,
         Task: Task,

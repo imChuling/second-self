@@ -30,7 +30,7 @@ test("act baselines and ranges", () => {
 test("sustained silence raises autonomy, clamped to the act range", () => {
     const a = fresh();
     a.set_auto_act(0);
-    ticks(a, 100, 0.0);                      // 10s silence → full +0.20 offset
+    ticks(a, 100, 0.0);                      // 10s silence -> full +0.20 offset
     assert.equal(lastAutonomy(a), 0.20);     // act 1 max, not 0.30
 });
 
@@ -39,7 +39,7 @@ test("dense singing lowers autonomy", () => {
     a.set_auto_act(0);
     a.act(2);
     ticks(a, 20, 1.0);
-    assert.equal(lastAutonomy(a), 0.15);     // 0.30 − 0.15
+    assert.equal(lastAutonomy(a), 0.15);     // 0.30 - 0.15
 });
 
 test("dynamics normalization is gain-invariant and neutral on silence", () => {
@@ -78,7 +78,7 @@ test("2→3 needs both density and dynamics above threshold", () => {
     a.act(2);
     ticks(a, 890, 0.6);                      // 89s dense, dynamics neutral 0.5
     assert.equal(a.current_act, 2);
-    for (let i = 0; i < 5; i++) a.dynamics(0.3);   // loudest so far → level 1.0
+    for (let i = 0; i < 5; i++) a.dynamics(0.3);   // loudest so far -> level 1.0
     ticks(a, 1, 0.6);
     assert.equal(a.current_act, 3);
 });
@@ -86,7 +86,7 @@ test("2→3 needs both density and dynamics above threshold", () => {
 test("3→4 respects the 8s cooldown after a manual act change", () => {
     const a = fresh();
     a.set_auto_act(0);
-    ticks(a, 1650, 0.0);                     // 165s of silence → silence_ratio ≈ 1
+    ticks(a, 1650, 0.0);                     // 165s of silence -> silence_ratio ~ 1
     a.set_auto_act(1);
     a.act(3);                                // manual override at 165s
     ticks(a, 79, 0.0);                       // 7.9s later

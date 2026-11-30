@@ -1,6 +1,5 @@
-// Load one of m4l/*_logic.js into an isolated vm context with Max stubs.
-// Returns the context: top-level functions and vars of the script are
-// properties on it (ctx.onset(...), ctx.autonomy_level, ...).
+// - Runs one m4l/*_logic.js in a vm context with the Max stubs.
+// - Returns the context: the script's top-level functions and vars are on it (ctx.onset(...)).
 
 "use strict";
 

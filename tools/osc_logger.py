@@ -1,20 +1,7 @@
 #!/usr/bin/env python3
-"""
-OSC Event Logger for Second Self
-
-Captures all /ss/log/* OSC messages and writes them to timestamped CSV files
-in the logs/ directory. Run alongside Ableton during rehearsal or performance.
-
-Every address under /ss/log/ is recorded, including ones this file has no
-column names for yet (they get arg1..argN), so a log added to a device is
-never silently dropped.
-
-Usage:
-    python tools/osc_logger.py [--port 9000] [--outdir logs]
-
-Dependencies:
-    pip install python-osc
-"""
+"""Write every /ss/log/* OSC message to timestamped CSV files in logs/.
+- Unknown /ss/log/ addresses are kept too, with columns arg1..argN.
+- python tools/osc_logger.py [--port 9000] [--outdir logs]   (needs python-osc)"""
 
 import argparse
 import csv
@@ -24,7 +11,7 @@ import time
 from datetime import datetime
 from pythonosc import dispatcher, osc_server
 
-# Recorded besides everything under /ss/log/ (see handle_other)
+# recorded besides everything under /ss/log/
 EXTRA_ADDRESSES = [
     "/ss/recall/quantize",
     "/ss/recall/assoc",
@@ -63,7 +50,7 @@ class Logger:
             if header is None:
                 header = ["timestamp"] + [f"arg{i + 1}" for i in range(nargs)]
             elif nargs > len(header) - 1:
-                # the device sends more fields than are named here: keep them
+                # more fields than named: keep them
                 header = header + [f"arg{i + 1}" for i in range(len(header) - 1, nargs)]
             w.writerow(header)
             self.files[address] = f

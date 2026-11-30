@@ -1,67 +1,11 @@
-/*
-    ss_recall_logic.js — Second Self Harmony-Aware Recall + Memory Layers
-
-    Core innovation: MIDI chord → chroma query → kdtree retrieval
-    with R/A/H strategy switching.
-
-    Also owns the memory model: every segment is classified by age into
-    Immediate / Origin / Recent / Old, and availability for recall is
-    gated by act and autonomy (classify() / layer_available()). Layer
-    counts are reported every LAYER_REPORT_TICKS autonomy ticks.
-
-    Lives inside ss.recall.maxpat as [js ss_recall_logic.js].
-
-    Inlets:
-        0 — messages:
-            note <pitch> <velocity>   (from midiparse, note-on/off)
-            strategy <m|r|a|h|auto>   (pin a strategy — it then survives act
-                                       changes, as an ablation run needs —
-                                       or `auto` to follow the acts again)
-            autonomy <0.-1.>          (from ss.autonomy, also drives elapsed clock)
-            act <1-4>                 (from ss.autonomy, for availability filtering)
-            segment <id> <start> <len> <ts>  (from ss.listener)
-            seg_chroma <id> <c0..c11>         (from ss.listener, raw chroma)
-            seg_ready <id> <p_ok> <phrase>  (from ss.listener: analysed, may be
-                                       played; phrase 1 = she has just stopped singing)
-            seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>
-            onset_notify <count>      (on the ss_segment bus — ignored here)
-            recall_result <id>        (from fluid.kdtree~ query result)
-            beat                      (from metro 4n @quantize 4n — Live transport beat)
-            set_beat_sync <0|1>       (default 1: playback waits for the next beat)
-            set_beat_timeout <ms>     (play anyway if no beat arrives; default 1500)
-            set_samplerate <sr>
-            set_max_layers <1-4>      (how many compatible phrases one chord may
-                                       bring back at once; default 3, 1 = off)
-            set_fx_depth <0.-1.>      (scales every process of the arc; 0 = bypass,
-                                       output identical to plain playback)
-            set_side <-1|1>           (the side the ghost stands on; otherwise
-                                       drawn once per take)
-            set_proactive <0|1>       (proactive recall and the ghost's own
-                                       progression; default 1)
-            set_subtract <0.-1.>      (subtractive harmonization: how much a
-                                       phrase's clash with the harmony deepens
-                                       the chroma sieve; 0 = autonomy only)
-            set_align <0|1>           (default 1: with a chord clip running, a phrase
-                                       returns only over the chord and at the offset
-                                       it was sung at)
-            set_trigger <voice|chord|both>  (what makes the ghost answer: the end of
-                                       her phrases (default), MIDI chords, or both;
-                                       MIDI always sets the harmony in force)
-            ablation <r|a|h|off>      (one switch per condition: strategy pinned,
-                                       processing 0, one layer, no proactive,
-                                       centred, no random gain; off restores)
-
-    Outlets:
-        0 — to fluid.kdtree~: query messages
-        1 — playback: mute <voice> <0|1> (poly~) · target / gainL / gainR /
-            mgainL / mgainR / mirror / erode / ring / ghost / smear / send /
-            jump / ramp (to poly~ ss_voice)
-        2 — to OSC: /ss/recall/*, /ss/memory/*, /ss/log/*
-        3 — status: strategy <name>, match <id> <n>,
-                    layers <origin> <recent> <immediate> <old>, available <n>,
-                    sieve <pc bitmask> (the chroma sieve was rewritten; the mask
-                    itself goes straight into buffer~ ss_chroma_sieve)
-*/
+// ss_recall_logic.js - the ghost: memory layers, harmony-aware recall, voice processing
+// - runs in ss.recall.maxpat as [js ss_recall_logic.js]
+// - inlet 0: midiparse notes, ss.autonomy (autonomy is also the clock), the ss_segment bus,
+//   fluid.kdtree~ results, beat / songpos from Live's transport, set_* and panel messages
+// - outlet 0: fluid.kdtree~ queries
+// - outlet 1: poly~ ss_voice (mute <voice> <0|1>, then target <voice> + per-voice messages)
+// - outlet 2: OSC (/ss/recall/*, /ss/memory/*, /ss/log/*)
+// - outlet 3: p form (status, strategy, match, layers, available, sieve, rest, form, leak, voices, fx_depth)
 
 autowatch = 1;
 inlets  = 1;
@@ -69,37 +13,33 @@ outlets = 4;
 
 var sr = 44100;
 
-// ── chord state ────────────────────────────────────────────────
-
-var NOTE_HOLD   = {};          // { midi_pitch: true } — what is physically held now
+// -- chord state --
+var NOTE_HOLD   = {};          // { midi_pitch: true }: notes held now
 var pending_chord = null;      // snapshot of NOTE_HOLD at the last note-on
 var chord_timer = null;
 var CHORD_WINDOW_MS = 60;      // collect notes within this window
 
-// ── strategy ───────────────────────────────────────────────────
-
+// -- strategy --
 var STRATEGY = "m";            // "m" = mirror, "r" = random, "a" = recency, "h" = harmony
 var strategy_pinned = false;   // true after a manual `strategy <x>`: acts no longer change it
 var autonomy_level = 0.0;
 var current_act = 1;
 var elapsed_ms  = 0;
 
-// ── memory layers ──────────────────────────────────────────────
-// No eviction: ss.listener's record~ is non-looping, so after
-// BUFFER_MS (8 min) recording simply stops and no segment ever
-// points at overwritten audio.
+// -- memory layers --
+// - no eviction: record~ is non-looping and stops at 8 min, so no segment points at overwritten audio
 var ORIGIN_DURATION_MS   = 30000;   // segments recorded in the first 30s
 var IMMEDIATE_WINDOW_MS  = 5000;    // age < 5s
 var RECENT_MAX_AGE_MS    = 60000;   // age < 60s
-var LAYER_REPORT_TICKS   = 5;       // 5 × 100ms autonomy ticks = 500ms
+var LAYER_REPORT_TICKS   = 5;       // 5 x 100ms autonomy ticks = 500ms
 var layer_tick = 0;
 
-// ── anti-repetition (inspired by Concatenator's r-cutoff) ─────
+// -- anti-repetition (inspired by Concatenator's r-cutoff) --
 var RECENT_RECALL_SIZE = 6;     // two chords' worth at three layers each
 var recent_recalls = [];       // ring buffer of last N recalled segment IDs
 var last_recalled_id = null;   // for continuity bias
 
-// ── TIV transformation (Bernardes et al. 2016) ────────────────
+// -- TIV transformation (Bernardes et al. 2016) --
 var TIV_WEIGHTS = [3, 8, 11.5, 15, 14.5, 7.5];
 var TWO_PI_OVER_12 = 2 * Math.PI / 12;
 
@@ -130,12 +70,12 @@ function chroma_to_tiv(chroma) {
     return tiv;
 }
 
-// ── segment chroma storage (for conflict scoring) ─────────────
+// -- segment chroma storage (for conflict scoring) --
 var seg_chromas = {};           // { id: [12 chroma values] }
 var last_query_chroma = null;   // raw chroma of last query
 var last_query_tiv = null;      // TIV of last query
 
-// ── multi-dimensional descriptor storage ──────────────────────
+// -- multi-dimensional descriptor storage --
 var seg_descs = {};             // { id: { rms, zcr, crest, entropy, flux, dur_ms } }
 var last_recalled_desc = null;  // descriptors of last recalled segment
 
@@ -150,35 +90,18 @@ function seg_chroma() {
 
 function onset_notify() {}
 
-// ── Guards: its own sound coming back through the microphone ──
-// With loudspeakers the microphone hears the ghost. Two things can then go
-// wrong. The voice that sings along with her in act 2 reads the recording a
-// moment behind the record head, so what it sings is recorded and sung
-// again, a third lower each time. And whatever the ghost sings is remembered
-// with her voice and comes back later. Neither can be undone in software;
-// what can be done is to measure how much comes back and to refuse to feed it.
-//   leak_test     at the soundcheck, with her silent: the newest phrase is
-//                 played at the level of the sing-along voice and the level
-//                 at the microphone is compared with the level the phrase
-//                 had when she sang it. That ratio is the loop gain.
-//   LEAK_OFF      from this loop gain the sing-along voice stays off
-//   LEAK_SAFE     below this it sings at its own level; between the two it is
-//                 turned down so that the loop gain stays at LEAK_SAFE
-//   runaway       a last resort during a take: the input far above anything
-//                 she sang before the ghost made a sound (act 1), while the
-//                 ghost is sounding, for RUNAWAY_TICKS: everything is faded
-//                 and the sing-along voice stays off for the rest of the take
-// Measured in Max 9 (2026-11-28) by feeding the shadow's output back into the
-// recording: at a loop gain of 0.7 the loop dies within a second, at 1.4 it
-// rings as a falling cascade for 3 to 5 s, at 2.8 it runs away and is held
-// at -1 dB by the limiter. 0.5 leaves about 9 dB to the ringing.
+// -- Guards: its own sound coming back through the microphone --
+// - with loudspeakers the shadow re-records itself (a third lower each time)
+// - leak_test: newest phrase at the shadow's level; mic level / its sung level = loop gain
+// - loop gain <= LEAK_SAFE: shadow at full level; up to LEAK_OFF: scaled to LEAK_SAFE; above: off
+// - runaway: input > RUNAWAY_X x her act-1 peak for RUNAWAY_TICKS while the ghost sounds -> hush
+// - measured in Max 9: loop gain 0.7 dies in 1 s, 1.4 rings 3-5 s, 2.8 runs away
 var LEAK_OFF  = 0.5;
 var LEAK_SAFE = 0.25;
 var RUNAWAY_X = 4;                 // 12 dB over her loudest of act 1
 var RUNAWAY_TICKS = 3;             // x 100 ms
 var leak_gain = -1;                // loop gain measured by leak_test, -1 = not measured
 var leak_run = null;               // the measurement in progress
-var in_now = 0;
 var base_peak = 0;                 // her loudest while the ghost was silent, this take
 var runaway_n = 0;
 var shadow_blocked = false;        // this take
@@ -188,7 +111,7 @@ function ghost_sounding() {
     return false;
 }
 
-// how much of its own level the sing-along voice may have
+// shadow gain factor from the measured loop gain
 function shadow_scale() {
     if (shadow_blocked) return 0;
     if (leak_gain < 0 || leak_gain <= LEAK_SAFE) return 1;
@@ -198,7 +121,6 @@ function shadow_scale() {
 
 function in_level(rms) {
     if (typeof rms !== "number" || !(rms >= 0)) return;
-    in_now = rms;
     last_in_wall = wall_ms();
     quiet_n = rms > 1e-6 ? 0 : quiet_n + 1;
     status_tick();
@@ -253,14 +175,9 @@ function leak_test() {
     t.schedule(dur + 150);
 }
 
-// ── On stage: one line that says what is missing, and a mute ──
-// The status line on the device names the first thing that is not in place,
-// in the order it has to be fixed: the listener on the vocal track, sound
-// reaching it, the autonomy clock, the audio engine, the transport, the chord
-// clip. When everything is there it says so. It is checked whenever the
-// listener reports a level or the autonomy clock ticks, and sent only when it
-// changes. The mute (a live.text, so a foot switch can be mapped to it)
-// fades the ghost and lets nothing new start; the status line shows it.
+// -- On stage: status line and mute --
+// - status names the first thing missing, in the order it has to be fixed; sent only on change
+// - mute fades the ghost and lets nothing new start
 var MUTED = false;
 var STATUS_STALE_MS = 1500;
 var QUIET_REPORTS = 30;            // 3 s of exactly nothing at the input
@@ -298,10 +215,9 @@ function status_tick() {
 
 function leak_reset() { leak_gain = -1; outlet(3, "leak", "leak: not measured"); post("ss.recall: leak not measured\n"); }
 
-// ss.listener: both analyses of this segment are in. Until then it is not
-// played — its percussive part (erode) may not be written yet. p_ok 0:
-// the split timed out, so this segment is played without erode. phrase 1:
-// she has just stopped singing — this is when the ghost may answer.
+// ss.listener: segment analysed and playable
+// - p_ok 0: the HPSS split timed out, play without erode
+// - phrase 1: she has just stopped singing, the ghost may answer
 function seg_ready(id, p_ok, phrase) {
     var seg = segments[id];
     if (!seg) return;
@@ -342,13 +258,8 @@ function desc_distance(a, b) {
     return Math.sqrt(dr*dr + dz*dz + dc*dc + de*de + df*df);
 }
 
-// ── conflict penalty (Plomp & Levelt 1965) ────────────────────
-
-// The candidate chroma arrives as raw mean magnitudes from
-// fluid.bufchroma~, so its scale follows how loud the phrase was sung.
-// It is normalized to sum 1 here (the query already is): the penalty
-// then lies in 0..1 whatever the level, on the same scale as the
-// kdtree rank score it is subtracted from.
+// -- conflict penalty (Plomp & Levelt 1965) --
+// candidate chroma is raw bufchroma~ magnitude (scales with loudness): normalized to sum 1 -> penalty 0..1
 function compute_conflict(query_chroma, candidate_chroma) {
     var conflict = 0;
     var total = 0;
@@ -366,8 +277,7 @@ function compute_conflict(query_chroma, candidate_chroma) {
     return conflict;
 }
 
-// ── harmonic tension tracking ─────────────────────────────────
-
+// -- harmonic tension tracking --
 function compute_tension(seg_id) {
     if (!last_query_tiv || !seg_chromas[seg_id]) return -1;
     var seg_tiv = chroma_to_tiv(seg_chromas[seg_id]);
@@ -379,24 +289,18 @@ function compute_tension(seg_id) {
     return Math.sqrt(dist);
 }
 
-// ── proactive recall state ────────────────────────────────────
-// chord | proactive | assoc | fallback — for /ss/log/recall. `fallback`
-// = the harmony query returned nothing that may be played now, so a
-// random available segment was used instead: such a recall must not be
-// counted as a harmony-aware one.
+// -- proactive recall state --
+// recall_source for /ss/log/recall
+// - fallback: the harmony query had nothing playable, a random segment was used (not harmony-aware)
 var recall_source = "chord";
 var last_chord_ms = 0;
 var PROACTIVE_SILENCE_MS = 3000;
 var proactive_on = true;           // set_proactive 0/1 (ablation turns it off)
 
-// ── the chord progression, and the ghost carrying it on ─────────
-// Every chord she plays is remembered (repeats of the same chord are
-// not). When her hands rest, the ghost has a chord of its own: it walks
-// on through the last few chords she played, in her order, looping, at
-// the pace she was changing them. Its recalls then follow that chord,
-// and so does the chroma sieve (ss_sieve) — one source of harmony,
-// hers while she plays, the ghost's when she stops. When she plays
-// again it follows her at once, and later continues from her new chord.
+// -- the chord progression, and the ghost carrying it on --
+// - every chord she plays is remembered (repeats are not)
+// - when her chords stop, the ghost loops through her last chords at her pace; recalls and sieve follow
+// - when she plays again it follows her at once
 
 var progression = [];              // [{ pcs: [..], chroma: [12], ms }]
 var PROG_MAX = 16;
@@ -414,8 +318,7 @@ function pcs_bits(pcs) {
     return b;
 }
 
-// source: performer (a MIDI chord) or voice (the pitch classes of the
-// phrase she has just sung, used when no MIDI is coming in)
+// source: performer (MIDI chord) or voice (pitch classes of her last phrase, without MIDI)
 function remember_chord(pcs, chroma, source) {
     if (!pcs || !pcs.length) return;
     current_pcs = pcs;
@@ -463,22 +366,14 @@ function ghost_step() {
     if (fx.ring > 0) send_ring(current_pcs, autonomy_level);
 }
 
-// ── when the ghost answers: her voice ─────────────────────────
-// She sings; she does not play. ss.listener marks the segment that ends a
-// sung phrase (her voice has fallen away for PHRASE_GAP_MS), and the ghost
-// answers then — how readily depends on the act:
-//   Act 1  never: it listens and remembers, and does not sing
-//   Act 2  every phrase she ends
-//   Act 3  it no longer waits for her to stop: any new segment may bring a
-//          recall over her singing, at most one per VOICE_GAP3_MS (a second line)
-//   Act 4  every phrase she ends, and on its own when she is silent
-// What it sings is chosen by the harmony in force (current_pcs): the MIDI
-// chord if one has come in the last MIDI_FRESH_MS (a clip looping with the
-// accompaniment), otherwise the pitch classes of the phrase she just sang.
-// set_trigger chord|both restores recalls on MIDI chords.
+// -- when the ghost answers: her voice --
+// - ss.listener marks the segment that ends a phrase (voice away for PHRASE_GAP_MS)
+// - act 1 never; act 2 every phrase end; act 3 any segment, one per VOICE_GAP3_MS; act 4 every phrase end
+// - harmony in force: the MIDI chord if fresh, else the pitch classes of her last phrase
+// - set_trigger chord|both: MIDI chords trigger recalls too
 
 var TRIGGER = "voice";          // voice | chord | both
-var VOICE_P2 = 1.0;             // act 2: every phrase she ends (no coin: it reads as arbitrary)
+var VOICE_P2 = 1.0;             // act 2: share of phrase ends answered
 var VOICE_GAP3_MS = 3500;       // act 3: at most one answer per bar (3.7s at 65 BPM)
 var MIDI_FRESH_MS = 4000;
 var last_midi_ms = -1e9;
@@ -494,9 +389,7 @@ function set_trigger(m) {
     log_config();
 }
 
-// MIDI counts as still coming in for 1.5 of its own chord spacing (at least
-// MIDI_FRESH_MS): a clip that changes chord every two bars is not "gone"
-// between its chords
+// fresh for max(MIDI_FRESH_MS, 1.5 x chord spacing): a slow clip is not gone between chords
 function midi_fresh() {
     return elapsed_ms - last_midi_ms <= Math.max(MIDI_FRESH_MS, 1.5 * prog_step_ms());
 }
@@ -524,7 +417,7 @@ function on_voice(id, is_phrase, is_new) {
 }
 
 function voice_answers(is_phrase) {
-    // ablation: the same trigger in every condition — each phrase she ends
+    // ablation: the same trigger in every condition, each phrase end
     if (ablation_mode !== "off") return is_phrase;
     if (current_act === 1) return false;          // act 1: it only listens
     if (current_act === 2) return is_phrase && Math.random() < VOICE_P2;
@@ -539,34 +432,24 @@ function last_cue_ms() {
     return t;
 }
 
-// ── aligned recall: the ghost sings where she sang ─────────────
-// The accompaniment is a loop, so a phrase belongs to a place in it: the
-// chord it was sung over and how far into that chord it began. With a chord
-// clip running, the ghost brings a phrase back only at that same place —
-// over the same chord, at the same offset from its onset — so what returns
-// lies on the harmony and on the pulse by construction. An answer is owed
-// (owe) when she ends a phrase or when the ghost sings on its own; it is
-// paid by a remembered phrase whose place is about to come round under the
-// chord now sounding; which one is the act's choice (which_self).
-// Thin while she sings: one phrase at a time, quiet. Thick only when she has
-// stopped in act 4 (THICK_AFTER_MS without her voice): up to THICK_VOICES
-// phrases at once — the many of her that remain.
-// Times here are wall-clock ms since the take began (clear), the same origin
-// as a segment's timestamp (its position in the recording); elapsed_ms only
-// has the 100ms resolution of the autonomy clock.
+// -- aligned recall: the ghost sings where she sang --
+// - with a chord clip, a phrase returns only over the chord it was sung on, at the same offset into it
+// - owe(): an answer is owed at her phrase end or when the ghost sings alone; paid when a place comes round
+// - thin while she sings (one phrase); thick (THICK_VOICES) only after THICK_AFTER_MS of silence in act 4
+// - times are wall-clock ms since clear, the origin of segment timestamps (elapsed_ms has 100 ms steps)
 
 var ALIGN = true;
 var ALIGN_TOL_MS  = 80;        // a phrase begun this much before a chord belongs to that chord
 var THICK_AFTER_MS = 8000;
 var THICK_VOICES   = 3;
-var THIN_GAIN  = 0.7;          // she found 0.3 too faint to be a partner
+var THIN_GAIN  = 0.7;
 var THICK_GAIN = 0.55;
-var HARM_GAIN  = 1.4;          // a recorded phrase sung at an interval: under her own line at 0.5 it was not heard as a part
-var GHOST_GAIN = 2;          // set_ghost_gain: scales both, by ear
+var HARM_GAIN  = 1.4;          // a recorded phrase moved to an interval
+var GHOST_GAIN = 2;          // set_ghost_gain
 var take_t0 = 0;
-var chord_onsets = [];         // [{ t, key }] every chord of the clip, in take time
+var chord_onsets = [];         // [{ t, key, loop }] every chord of the clip, in take time
 var chord_onset_t = -1;        // the first note of the chord being collected
-var seg_chord = {};            // id -> { key, off }: the chord it was sung over, ms into it
+var seg_chord = {};            // id -> { key, off, loop, unit, section }: chord sung over, ms into it
 var owed = 0;
 var owed_source = "phrase";
 var owed_thick = false;
@@ -577,10 +460,8 @@ var aligned_layer = 0;
 var TAKE_START_TOL_MS = 500;
 var OPEN_LATE_MS = 1000;        // a first chord later than this did not open the loop
 
-// Live's song position, sent at every beat (p inputs: metro 4n -> transport):
-// `songpos <bars> <beats>`. The loop a moment falls in is counted from it
-// (2026-11-30: the take had started in the middle of the song, and the ending
-// ran a bar over when loops were counted from the first chord heard).
+// Live's song position at every beat (p inputs: metro 4n -> transport): songpos <bars> <beats>
+// - loops are counted from it, not from the first chord heard (a take may start mid-song)
 var song_beat = -1;             // beats from the start of bar 1, at song_wall
 var song_wall = -1;
 
@@ -596,29 +477,13 @@ function song_loop_at(w) {
     var b = Math.round(song_beat + (w - song_wall) / beat_iv_ms);
     return Math.floor(b / (4 * LOOP_BARS));
 }
-var ALIGN_SHIFT_MS = 0;        // set_align_shift: trims every return by ear (+ later, − earlier)
+var ALIGN_SHIFT_MS = 0;        // set_align_shift: + later, - earlier
 
-// ── the song's form: how far from her the ghost sings ─────────
-// The accompaniment loops every LOOP_BARS bars and the melody is strophic:
-// the same line is sung in strophe after strophe, each loop pass of a strophe
-// being one unit of the melody (a strophe of 16 bars has units 0 1 2 3; one
-// of 8 bars has 0 1). Every phrase is tagged with the unit it belongs to, and
-// the act decides which unit the ghost draws from relative to the unit she is
-// singing now. Its autonomy is a distance in the form:
-//   Act 2  the same unit — the line she is singing, as she sang it a strophe
-//          ago: a unison with her earlier self (罔两)
-//   Act 3  the neighbouring unit — one loop away: a canon with herself; where
-//          she sings a line for the first time, the old line goes under it
-//   Act 4  half a strophe away — while she is in the first half it is already
-//          in the second, and back at the beginning when she gets there
-//   after the last strophe it sings on its own for ENDING_LOOPS loops, any
-//   unit in an order of its own, from the earliest takes (物化); on the
-//   last bar of them it holds one note of hers and lets it die away
-// All units lie over the same chords, so every one of these stays aligned.
-// In the rests between strophes: act 2 is silent, act 3 lets the last line
-// ring once more, act 4 begins the next strophe before she does.
-// FORM_BARS alternates rest and sung, beginning with the introduction.
-// set_form <bars…> changes it, set_form 0 turns it off (any unit may return).
+// -- the song's form: how far from her the ghost sings --
+// - a loop is LOOP_BARS bars; each loop pass of a strophe is one unit of the melody (16 bars: units 0-3)
+// - the act picks a unit relative to hers: act 2 the same, act 3 one loop away, act 4 half a strophe away
+// - after the last strophe: ENDING_LOOPS loops in a drawn order, then one held note
+// - FORM_BARS alternates rest and sung, from the introduction; set_form 0 = off (any unit may return)
 
 var FORM_ON = true;
 var LOOP_BARS = 4;
@@ -688,27 +553,18 @@ function form_ended() {
     return form_now().after !== undefined;
 }
 
-// ── Space: far in the memory is far in the room ───────────────
-// She stands in the middle, close and dry. Where each of her other selves
-// stands follows how far it is from her in the song: the shadow of what she
-// sings now is right beside her; the take of a strophe ago stands a step
-// behind on the other side; the canon of act 3 answers from alternating
-// sides, further back; the voice that leads in act 4 is the oldest take and
-// stands furthest, to the ghost's side. After the last strophe the three
-// parts open across the whole width, and for the last line they come to the
-// middle and forward — to where she stood.
-//   pan   0 left .. 1 right
-//   depth 0 beside her .. 1 far: a little quieter, more of the room, and
-//         (far) darker — the voice patch takes the top off with distance
-//   width 0 a point .. 1 wide: the late, dark double on the opposite side
-// An older take stands a little deeper than a newer one in the same role.
+// -- Space: far in the memory is far in the room --
+// - she is in the middle, close and dry; each other self stands as far as it is from her in the song
+// - pan 0 left .. 1 right; depth 0 beside her .. 1 far (quieter, more room, darker via far)
+// - width 0 a point .. 1 wide: the late dark double on the opposite side
+// - an older take stands a little deeper than a newer one in the same role
 
 var SPACE = 1;
 var canon_side = 1;
 var DEPTH_GAIN = 0.2;          // at depth 1 the direct voice is this much quieter
 var DEPTH_SEND = 0.3;          // and this much more of it goes to the room
 var SEND_CAP   = 0.6;
-var TONAL_OUT   = 0.5;         // at full conflict a phrase stands half as far out again
+var TONAL_OUT   = 0.5;         // pan offset x (1 + TONAL_OUT x conflict)
 var TONAL_DEPTH = 0.3;
 var TONAL_WIDTH = 0.3;
 
@@ -719,7 +575,7 @@ function set_space(v) {
 
 function clamp01(x) { return Math.max(0, Math.min(1, x)); }
 
-// role: shadow | words | thin | thick. age_loops: how many loops ago the take was sung
+// role: shadow | words | inner | thin | thick. age_loops: how many loops ago the take was sung
 function spatial_place(role, layer, age_loops) {
     if (!SPACE || ablation_mode !== "off" || FX_DEPTH <= 0) return null;
     var age = 0.1 * clamp01((age_loops || 0) / 12);
@@ -741,20 +597,16 @@ function spatial_place(role, layer, age_loops) {
     return { pan: 0.5 + SIDE * 0.42, depth: 0.75 + age, width: 0.5 };
 }
 
-// ── Chance, held on a lead ────────────────────────────────────
-// Where the ghost chooses by a score (the interval of a part, the note of
-// the inner voice) it now and then takes the second best instead of the
-// best: 10% of the time beside her in act 2, rising to 30% at full autonomy.
-// The second best stands in only when it is nearly as good (STRAY_FIT,
-// STRAY_COST), so chance never buys a clash with the chord; what changes is that the same place in the loop does not always
-// get the same answer. The further the ghost is from her, the less she can
-// predict it. Never in ablation or at fx_depth 0.
+// -- Chance, held on a lead --
+// - where the ghost chooses by a score, it sometimes takes the second best: 10% near her, 30% at full autonomy
+// - only if nearly as good (STRAY_FIT, STRAY_COST), so chance never buys a clash
+// - never in ablation or at fx_depth 0
 
 var CHANCE = 1;
 var STRAY_MIN = 0.1;
 var STRAY_MAX = 0.3;
 var STRAY_FIT  = 0.15;         // an interval may stand in only if it fits the chord nearly as well
-var STRAY_COST = 0.8;          // a note of the inner voice only if it costs no more than a third does
+var STRAY_COST = 0.8;          // inner voice: second best within this cost of the best
 
 function set_chance(v) {
     if (typeof v !== "number") return;
@@ -772,16 +624,11 @@ function stray() {
     return p > 0 && Math.random() < p;
 }
 
-// ── Movement: a phrase does not stand still ───────────────────
-// Each return keeps its place (spatial_place) only as a starting point; over
-// its length it moves, and how it moves follows the arc:
-//   the reversed line of a rest   approaches — from its place towards the
-//                                 middle, growing louder into the attack it ends on
-//   the canon of act 3            crosses — a step towards the other side
-//   the lead of act 4             recedes — further out and quieter
-// The shadow, the inner voice and the three parts of the ending stay put.
-// Pan and level move (a second breakpoint on the gain line~s); depth is
-// latched at the onset.
+// -- Movement: a phrase does not stand still --
+// - a return starts at its spatial_place and moves over its length
+// - reversed rest line approaches the middle and swells; act 3 canon crosses; act 4 lead recedes
+// - shadow, inner voice and ending stay put
+// - pan and level move via a second breakpoint on the gain line~s; depth is latched at the onset
 
 var MOTION = 1;
 var MOVE_MIN_MS = 600;
@@ -812,25 +659,16 @@ function movement(kind, pan) {
     return null;
 }
 
-// ── The shadow: the nearest self ──────────────────────────────
-// The distance between her and the ghost starts at nothing. In act 2, as
-// soon as she begins a phrase, one voice sings what is being recorded now —
-// read from the memory a moment behind the recording — a third or a fourth
-// below her. It follows what she does this time, not what she did a strophe
-// ago; the earlier take still returns at its place and takes another
-// interval, so act 2 is her and two lower parts, one of now and one of then.
-// From act 3 the shadow is gone: the ghost has left her side.
-// What it will sing is not analysed yet, so the interval is chosen from
-// what she sang over this chord before (the melody is strophic).
-// The shadow goes through pitchshift~ (p harm), which works on the voice as
-// it plays: groove~, which keeps the formants of the returning phrases,
-// needs a private copy and cannot read the buffer record~ is writing (it
-// stalls Max). So the shadow keeps the shifter's timbre and its 85 ms.
+// -- The shadow: the nearest self --
+// - act 2: one voice reads what is being recorded now, a moment behind the record head
+// - the interval is chosen from what she sang over this chord before (this phrase is not analysed yet)
+// - uses pitchshift~ (p harm): groove~ cannot read a buffer record~ is writing (it stalls Max)
+// - so the shadow has the shifter's timbre and its 85 ms latency
 
 var SHADOW = 1;
-var SHADOW_UNISON = 1;          // 2026-11-30: thirds under her sounded strange; at her pitch, tight to her voice
+var SHADOW_UNISON = 1;          // set_shadow_unison 0: an interval under her instead of her pitch
 var SHADOW_GAIN = 1.0;
-var SHADOW_MAX_MS = 8000;       // a phrase held open longer than this is not a phrase (see the guards)
+var SHADOW_MAX_MS = 8000;       // longer is feedback holding the gate open, not a phrase
 var shadow_harm = 0;
 
 function set_shadow_unison(v) {
@@ -849,8 +687,7 @@ function shadow_sounding() {
     return false;
 }
 
-// the chroma of what she sang before over the chord now sounding (in the
-// same unit of the melody, if the form is known)
+// the summed chroma of what she sang before over the chord now sounding (same unit, if the form is known)
 function expected_chroma() {
     if (chord_onsets.length === 0) return null;
     var now = chord_onsets[chord_onsets.length - 1];
@@ -881,18 +718,10 @@ function shadow_interval() {
     return second !== null && second_fit >= best_fit - STRAY_FIT && stray() ? second : best;
 }
 
-// ── The shadow follows her notes ──────────────────────────────
-// A shifter at a fixed interval moves in parallel with her: a third under
-// her, all the time, pulled her off pitch (her words, 2026-11-30). The
-// listener tracks her pitch (fluid.pitch~) and sends `her_note <midi>` when a
-// note has settled; at each one the shadow takes a chord tone under her
-// (the harmony in force): a fourth to a sixth below preferred, a third only
-// when nothing else fits, and the tone nearest the one it held before, so
-// the shadow moves as a line of its own rather than a copy a third down.
-// The change waits SHADOW_NOTE_DELAY_MS: the shadow sounds about 125 ms
-// after her (pre-roll and shifter), the note arrives about 60 ms after she
-// sang it, so the new interval lands on the shadow's own new note.
-
+// -- The shadow follows her notes (set_follow, only with set_shadow_unison 0) --
+// - at each settled her_note the shadow takes a chord tone 3-9 semitones under her, near the one it held
+// - a third costs THIRD_COST more: a line of its own, not a copy a third down
+// - applied SHADOW_NOTE_DELAY_MS later: the note arrives ~60 ms late, the shadow sounds ~125 ms after her
 var FOLLOW = 1;
 var SHADOW_NOTE_DELAY_MS = 60;
 var FOLLOW_MIN = 3, FOLLOW_MAX = 9;   // semitones under her
@@ -966,7 +795,7 @@ function phrase_begin(start) {
                space: spatial_place("shadow", 0, 0) });
 }
 
-// ss.listener: her phrase is over (or the take is) — the shadow lets go
+// ss.listener: her phrase (or the take) is over, the shadow lets go
 function phrase_stop() {
     for (var i = 0; i < MAX_VOICES; i++) {
         if (!voice_shadow[i] || !voice_active[i]) continue;
@@ -976,17 +805,9 @@ function phrase_stop() {
     }
 }
 
-// ── the words that left ──────────────────────────────────────
-// From act 2 the ghost's voice has lost its words (erode subtracts the
-// percussive part of each phrase). They are not thrown away: in the rests
-// between strophes, acts 2 and 3, the ghost gives back only that part — the
-// consonants and breaths of the strophe she has just sung, each at its own
-// place in the loop, with no voice in it. The first sound it ever makes, in
-// the rest after the first strophe, is her words without her.
-// The voice patch plays the percussive buffer when src is 1. set_words 0
-// turns it off (act 2 rests are then silent, act 3 lets the last line ring).
-
-var WORDS = 0;                 // off by default: in the rest after the first strophe she heard it as noise
+// -- the words that left (set_words, off by default) --
+// - in the rests of acts 2 and 3, only the percussive part of the strophe just sung returns (src 1)
+var WORDS = 0;
 var WORDS_GAIN = 0.7;          // the percussive part alone is quiet
 
 function set_words(v) {
@@ -994,19 +815,11 @@ function set_words(v) {
     post("ss.recall: words " + (WORDS ? "on" : "off") + "\n");
 }
 
-// ── The inner voice: her notes, its line ─────────────────────
-// The chords repeat, so every held note she has sung can be heard again
-// under a chord it was not sung on — the same C is the third of A minor,
-// the root of C, the seventh of D minor. In act 3, at each chord, the ghost
-// takes one held note of hers that is a tone of this chord and holds it
-// until the next; which tone is decided by voice leading (the chord tone
-// a step from the note it held before, thirds and sevenths preferred, a
-// common tone carried over rather than a leap). Chord after chord that is a line she never sang,
-// made only of notes she did. Nothing is transposed.
-//   A held note: a segment whose chroma is concentrated on one pitch class
-//   (NOTE_PURITY of its energy) and that lasts at least NOTE_MIN_MS. Its
-//   attack is skipped and it enters over INNER_ATTACK_MS.
-// Octaves are not known from the chroma, so "nearest" is by pitch class.
+// -- The inner voice: her notes, its line --
+// - in acts 3 and 4, at each chord, one held note of hers that is a tone of this chord, until the next
+// - chosen by voice leading (inner_choice): a line she never sang, made of notes she did; not transposed
+// - held note: >= NOTE_PURITY of the chroma on one pitch class, >= NOTE_MIN_MS; attack skipped
+// - octaves are unknown from chroma, so distances are by pitch class
 
 var INNER = 1;
 var INNER_GAIN = 0.6;
@@ -1015,7 +828,7 @@ var NOTE_MIN_MS = 1000;
 var INNER_ATTACK_MS = 150;
 var INNER_SKIP = 0.2;          // of the segment, at its start
 var inner_last_pc = -1;
-var inner_used = {};           // seg id → take_ms it was last used
+var inner_used = {};           // seg id -> take_ms it was last used
 var loop_pcs = {};             // every pitch class of the loop's chords: its scale
 
 function set_inner(v) {
@@ -1035,8 +848,8 @@ function held_note(id) {
     return p >= NOTE_PURITY ? { pc: best, purity: p } : null;
 }
 
-// the tones of a triad by function: { root, third, fifth, seventh } as pitch
-// classes (seventh: the one of the loop's own scale), or null if not a triad
+// { root, third, fifth, seventh } pitch classes of a triad, or null
+// - seventh: the one in the loop's own scale
 function chord_tones(pcs) {
     if (!pcs || pcs.length < 3) return null;
     for (var i = 0; i < pcs.length; i++) {
@@ -1094,9 +907,8 @@ function set_note_purity(v) {
 
 var inner_task = null;
 
-// one note of the line. Her held notes are shorter than a bar, so a chord
-// that lasts takes two, the second from the middle of the chord: the line
-// moves in half bars and does not leave a hole after each note.
+// one note of the line
+// - a chord that lasts takes two notes, the second from its middle: her held notes are shorter than a bar
 function inner_note(pcs, key, room_ms) {
     if (!INNER || current_act < 3 || music_stopped()) return 0;
     if (chord_onsets.length === 0 || chord_onsets[chord_onsets.length - 1].key !== key) return 0;   // the chord has moved on
@@ -1131,23 +943,19 @@ function inner_voice(pcs) {
     }
 }
 
-// ── The ending: free, then one note ──────────────────────────
-// After the last strophe the ghost sings on its own for ENDING_LOOPS loops
-// (8 bars): any unit of the melody, in an order it draws once per loop, so
-// no two endings run alike; its last loop comes back to one pitch and to
-// the middle. On the downbeat after that it holds one note of hers — the
-// root of that chord if she ever held it, else its fifth or third — and
-// lets it die away over most of its length. Then it is silent. The note
-// rings out when she stops the transport; the mute still fades it.
+// -- The ending: free, then one note --
+// - after the last strophe: ENDING_LOOPS loops, units in an order drawn once per loop
+// - on its last bar one held note of hers (root, else fifth, else third), fading over CLOSE_FADE of it
+// - stopping the transport does not fade the closing note; mute and runaway do
 
 var ENDING_LOOPS = 2;
-var ENDING_PARTS = 0;          // set_ending_parts 1: three parts above and below, as first designed
-var ENDING_GHOST = 0.5;        // the pure tones at most half: half of her voice stays (tones tracked wrong sounded atonal)
+var ENDING_PARTS = 0;          // set_ending_parts 1: three parts (at pitch, above, below)
+var ENDING_GHOST = 0.5;        // pure tones at most half of the voice
 
 function set_ending_parts(v) { ENDING_PARTS = v > 0 ? 1 : 0; }
 var CLOSE_GAIN = 0.7;
 var CLOSE_FADE = 0.75;         // of the note, fading
-var ending_order = {};         // loop after the form → the units in its order
+var ending_order = {};         // loop after the form -> the units in its order
 var closed = false;
 var voice_closing = [];
 
@@ -1187,8 +995,7 @@ function closing_choice(pcs) {
         if (cost < best_cost) { best_cost = cost; best = { id: id, pc: n.pc }; }
     }
     if (best !== null) return best;
-    // no held note clear enough: the longest phrase of hers whose strongest
-    // pitch class is a tone of the chord (2026-11-30: none was found at the end of the take)
+    // no held note clear enough: the longest phrase whose strongest pitch class is a chord tone
     var best_len = 0;
     for (i = 0; i < pool.length; i++) {
         var sid = pool[i], c = seg_chromas[sid], sg = segments[sid];
@@ -1211,9 +1018,8 @@ function chord_in_loop() {
     return { idx: n - 1, of: prev > 0 ? prev : LOOP_BARS };
 }
 
-// the last bar of the ending (bar 72 of the song): only the closing note
-// begins there; bar 73 is left for what is still dying away. By time, not
-// by chord count: the loop's last bar may hold two chords (C, then E7/B).
+// the last bar of the ending (bar 72): only the closing note begins there, bar 73 is for tails
+// - by time, not chord count: the loop's last bar may hold two chords
 function ending_last_bar() {
     if (!FORM_ON) return false;
     var f = form_now();
@@ -1252,7 +1058,7 @@ function closing_note(pcs) {
     var src = segments[pick.id];
     var skip = Math.round(src.length * INNER_SKIP);
     var len = Math.min(src.length - skip, Math.round(sr * 8));
-    var room = ending_ends_ms();                             // one bar, and bar 73 for it to die away in
+    var room = ending_ends_ms();                             // the last bar, and bar 73 to die away in
     if (room > 0) len = Math.min(len, Math.round(sr * 2 * (room - take_ms()) / 1000));
     var len_ms = (len / sr) * 1000;
     var note = { start: src.start + skip, length: len, timestamp_ms: src.timestamp_ms, p_ok: src.p_ok };
@@ -1263,15 +1069,12 @@ function closing_note(pcs) {
                release: CLOSE_FADE * len_ms, space: { pan: 0.5, depth: 0.15, width: 0.2 } });
 }
 
-// ── Material: the last line, backwards ───────────────────────
-// In the rests of acts 2 and 3 the strophe she has just sung comes back
-// reversed: each phrase in its own window of the loop, played from its end
-// to its beginning, so every line swells into the attack it started with.
-// The same recording, the same place, the other direction — the first
-// sound the ghost makes in the piece is her memory running backwards.
+// -- Material: the rest's line (set_rest_backwards 1: reversed) --
+// - in the rests of acts 2 and 3 the strophe just sung returns, each phrase in its own window of the loop
+// - reversed, each line swells into the attack it began with
 
 var REVERSE = 1;
-var REST_BACKWARDS = 0;        // set_rest_backwards 1: the line runs backwards, as first designed
+var REST_BACKWARDS = 0;        // set_rest_backwards 1: the rest's line runs backwards
 
 function set_rest_backwards(v) {
     REST_BACKWARDS = v > 0 ? 1 : 0;
@@ -1288,13 +1091,10 @@ function reverse_rest(f) {
            (current_act === 2 || current_act === 3) && FX_DEPTH > 0;
 }
 
-// ── Density: act 3 is a wall of two lines ────────────────────
-// While she sings in act 3 the canon is in two voices: with the phrase that
-// returns, a second one from another unit of the melody begins at the same
-// place, a little quieter, on the other side. Her line and two different
-// lines of hers at once; acts 2 and 4 stay thinner on either side of it.
+// -- Density: the wall (set_wall, off by default) --
+// - act 3: a returning phrase brings a second one from another unit at the same place, quieter, other side
 
-var WALL = 0;                  // off by default: with the inner voice act 3 already has two parts of hers
+var WALL = 0;
 var WALL_GAIN = 0.7;
 
 function set_wall(v) {
@@ -1307,11 +1107,10 @@ function words_rest(f) {
            (current_act === 2 || current_act === 3) && FX_DEPTH > 0;
 }
 
-// the units the ghost may draw from now, in order of preference;
-// null = any (form off), [] = it stays silent here
+// the units the ghost may draw from now, by preference; null = any (form off), [] = silent here
 function ghost_units(f) {
     if (!FORM_ON) return null;
-    // after the last strophe: free for ENDING_LOOPS loops, then only the closing note
+    // after the last strophe: ENDING_LOOPS loops, then only the closing note
     if (f.after !== undefined) return f.after < ENDING_LOOPS ? ending_units(f.after) : [];
     if (f.unit < 0) {
         if (words_rest(f) || reverse_rest(f)) return [f.prev];
@@ -1333,14 +1132,9 @@ function set_align(v) {
     post("ss.recall: align " + (ALIGN ? "on" : "off") + "\n");
 }
 
-// ── Bound to the music ────────────────────────────────────────
-// A take that runs with the chord clip belongs to it: the ghost sings only
-// while the clip and Live's transport are running. When the chords stop
-// coming or the beat stops (she pressed stop, or the arrangement is over),
-// everything that sounds is faded and nothing new starts — in particular
-// not the older free paths (answers at phrase ends, proactive recall),
-// which used to take over once the chords went stale and went on echoing
-// into the silence after the song.
+// -- Bound to the music --
+// - with a chord clip, the ghost sings only while the clip and Live's transport run
+// - when chords or beats stop: everything is faded and nothing new starts, the free paths included
 
 var HUSH_FADE_MS = 250;
 var last_beat_wall = -1;
@@ -1357,8 +1151,7 @@ function music_stopped() {
     return beat_iv_ms > 0 && wall_ms() - last_beat_wall > 2.5 * beat_iv_ms;
 }
 
-// keep_close: the music has stopped, which is how the piece ends — the
-// closing note rings out. The mute and the runaway guard fade it too.
+// keep_close: the music has stopped, the closing note rings out (mute and runaway fade it too)
 function hush(keep_close) {
     owed = 0;
     if (inner_task !== null) { inner_task.cancel(); inner_task = null; }
@@ -1381,13 +1174,10 @@ function music_tick() {
     return stopped;
 }
 
-// ── Rests are not remembered ──────────────────────────────────
-// What she sings in the introduction, in the rests between strophes and
-// after the last strophe is not recorded as material: ss.listener is told
-// `rest 1` / `rest 0` (outlet 3 -> p form -> s ss_form). A rest closes one
-// beat before the strophe it leads into, so a pickup note is still kept.
-// Only with the chord clip and the form (otherwise there is no "rest").
-// The ghost itself goes on singing in the rests.
+// -- Rests are not remembered --
+// - in the introduction, the rests and after the last strophe she is not recorded (rest 1 / rest 0 -> ss_form)
+// - a rest closes one beat before its strophe, so a pickup note is kept
+// - only with the chord clip and the form; the ghost still sings in the rests
 
 var REST_GATE = 1;
 var rest_sent = -1;
@@ -1430,8 +1220,7 @@ function aligned_mode() {
 }
 
 function reset_aligned() {
-    // play starts the clip and the take together, so the clip's first chord
-    // may arrive a moment before the take is cleared: it still opens the loop
+    // the clip's first chord may arrive just before the take is cleared: it still opens the loop
     var now = wall_ms();
     var last = chord_onsets.length ? chord_onsets[chord_onsets.length - 1] : null;
     var opening = last && now - (take_t0 + last.t) < TAKE_START_TOL_MS ? last.key : null;
@@ -1480,7 +1269,7 @@ function owe(n, source, thick) {
 
 function aligned_tick() {
     if (!aligned_mode()) return;
-    // in a rest that belongs to the words, one is always owed
+    // in a rest that belongs to the words or the reversed line, one is always owed
     var words = words_rest(form_now());
     var rev = reverse_rest(form_now());
     var rest_src = words ? "words" : (rev ? "reverse" : null);
@@ -1504,9 +1293,8 @@ function aligned_tick() {
     if (want && want.length === 0) { owed = 0; return; }     // a rest it keeps
     if (closed || ending_last_bar()) { owed = 0; return; }   // bar 72: only the closing note
     var pool = filter_recent(get_available_ids());
-    // every phrase of hers whose place still lies ahead under this chord, in a
-    // unit the act lets it draw from (ghost_units, nearest preference first);
-    // among those, which of her returns is which_self
+    // a phrase whose place still lies ahead under this chord, in a unit ghost_units allows
+    // - nearest unit preference first, then which_self
     var best = null, best_off = 0, best_score = 0, best_rank = 0;
     var skip_unit = null;
     var pick = function() {
@@ -1536,7 +1324,7 @@ function aligned_tick() {
     outlet(2, "/ss/log/form", best, cur.loop, form_at(cur.loop).unit, seg_chord[best].unit, seg_chord[best].section, Math.round(best_off));
     var src_now = words ? "words" : owed_source;
     launch_aligned(best, Math.max(0, best_off - since), src_now, owed_thick, words);
-    // act 3, while she sings: a second line from another unit, at the same place
+    // set_wall: act 3, a second line from another unit at the same place
     if (WALL && want && !owed_thick && !rest_src && current_act === 3 && form_at(cur.loop).unit >= 0 && FX_DEPTH > 0) {
         skip_unit = seg_chord[best].unit;
         var first_off = best_off;
@@ -1546,19 +1334,14 @@ function aligned_tick() {
             launch_aligned(best, Math.max(0, best_off - since), "layer", false, false);
         }
     }
-    aligned_tick();          // thick: more than one may begin at this place (thin stops at the taken line)
+    aligned_tick();          // thick: more than one may begin here (thin stops at the taken line)
 }
 
-// Which of her earlier selves returns. The memory runs backwards through
-// the piece: the further the ghost has come from her, the older what it sings.
-//   Act 2  the newest — what she sang a loop ago, still close to her
-//   Act 3  the one least like what she is singing now (most like it below
-//          autonomy 0.5): the same descriptor distance the harmony strategy
-//          re-ranks by
-//   Act 4  the oldest — the ending is made of the beginning
-// A higher score wins; of equal scores, the place that comes first.
+// which of her earlier selves returns: higher score wins, ties go to the earlier place
+// - act 2 the newest pass, act 4 the oldest
+// - act 3 the least like what she sings now (the most like it below autonomy 0.5)
 function which_self(id) {
-    // newest / oldest pass of the loop, not the later place within a bar
+    // by loop pass, not by place within a bar
     var pass = seg_chord[id] ? seg_chord[id].loop : 0;
     if (current_act <= 2) return pass;
     if (current_act >= 4) return -pass;
@@ -1567,14 +1350,11 @@ function which_self(id) {
     return autonomy_level >= 0.5 ? d : -d;
 }
 
-// A phrase returns whole. The listener cuts at onsets, so a sung phrase is
-// several segments in a row; from the one that was chosen, the return runs
-// on through the segments that follow it without a gap, up to the end of the
-// phrase (PHRASE_MAX_MS at most). They are contiguous in the recording, so
-// one voice plays the span and every later note keeps its own place.
+// a phrase returns whole: from the chosen segment on through contiguous segments to the phrase end
+// - PHRASE_MAX_MS at most; one voice plays the span
 var PHRASE_MAX_MS = 8000;
 var PHRASE_JOIN_MS = 60;
-var MIN_RETURN_MS = 1200;      // shorter returns read as chops (her words, 2026-11-30): left out
+var MIN_RETURN_MS = 1200;      // shorter returns read as chops: left out
 
 function phrase_span(id) {
     var seg = segments[id];
@@ -1595,16 +1375,11 @@ function phrase_span(id) {
     return { ids: ids, length: len };
 }
 
-// ── Time: in act 4 the line wears down to single notes ────────
-// While she sings the last strophe, each pass of the loop the lead keeps
-// less of every phrase it brings back: all of it, then 60%, then 35%, then
-// one note. The cut goes to the end of a note if one ends near it (the
-// listener's own cuts, at onsets), otherwise it falls inside a note.
-// It is never cut hard: after the kept part the voice plays on into what
-// was cut and fades over that margin (SHORT_TAIL_MS at most), so the next
-// note is still there as a trace. The rest of the phrase stays busy and
-// cannot return on its own. The strophe the ghost sings alone after the
-// form has ended is whole again.
+// -- Time: in act 4 the line wears down (set_shorten) --
+// - in the last strophe the lead keeps less of each phrase per loop pass (SHORT_KEEP)
+// - the cut snaps to a note end within SHORT_SNAP, else falls inside a note
+// - never a hard cut: plays on past the kept part and fades over that margin (SHORT_TAIL_MS at most)
+// - the cut notes stay busy; the ending after the form is whole
 
 var SHORTEN = 1;
 var SHORT_KEEP = [1, 0.6, 0.35, 0];     // by loop pass since its first return in act 4; 0 = one note
@@ -1674,8 +1449,7 @@ function launch_aligned(id, delay_ms, source, thick, words) {
     if (words) { place.src = 1; place.gain = WORDS_GAIN * GHOST_GAIN; place.opposite = true; }
     if (source === "layer") place.gain *= WALL_GAIN;
     if (source === "reverse") {
-        // the rest answers with her last line: forwards by default (backwards,
-        // shifted and sieved it sounded strange, 2026-11-30), at her pitch, whole
+        // the rest answers with her last line, at her pitch, unsieved; forwards unless set_rest_backwards 1
         place.rev = REST_BACKWARDS === 1;
         place.harm = 0;
         place.noring = true;
@@ -1688,10 +1462,7 @@ function launch_aligned(id, delay_ms, source, thick, words) {
     if (source === "reverse") place.move = "approach";
     else if (!thick && !words && current_act === 3) place.move = "cross";
     else if (!thick && !words && current_act >= 4) place.move = "recede";
-    // the shifter delays what it shifts: start that much earlier — when the
-    // moved voice is what will be heard. The pure-tone double is not delayed,
-    // so where it has taken over (ghost above one half) the phrase starts on time.
-    place.late = 0;                 // a returning phrase is moved by groove~ on its copy: no delay
+    place.late = 0;                 // a returning phrase is moved by groove~ on its own copy: no shifter delay
     delay_ms = Math.max(0, delay_ms - place.late);
     var go = function() {
         seg.due = false;
@@ -1705,16 +1476,14 @@ function launch_aligned(id, delay_ms, source, thick, words) {
     if (aligned_tasks.length > 32) aligned_tasks.shift();
 }
 
-// ── proactive recall: irregular, and more forthcoming the longer she rests
-// Not a fixed clock: after each proactive recall the next gap is drawn
-// again — shorter at higher autonomy, shorter the longer the silence
-// ("留白越久，它越主动"), scattered by ×0.6–1.5, and now and then a
-// turn is left empty so it breathes. Recalls still wait for the beat.
+// -- proactive recall: irregular, more forthcoming the longer she rests --
+// - the gap is drawn again after each recall: shorter with autonomy and with her silence, x 0.6-1.5
+// - PROACTIVE_REST_P of turns are left empty; recalls still wait for the beat
 
 var PROACTIVE_BASE_MS  = 4000;
 var PROACTIVE_RANGE_MS = 2500;
 var PROACTIVE_REST_P   = 0.15;
-var ASSOC_P            = 0.15;     // the occasional far leap (物化), autonomy > 0.6
+var ASSOC_P            = 0.15;     // the occasional far leap, autonomy > 0.6
 var next_proactive_ms  = 0;
 var LINE_FROM          = 0.85;
 var LINE_OVERLAP_MS    = 300;
@@ -1735,8 +1504,7 @@ function proactive_tick() {
     var cue = last_cue_ms();
     var silence = elapsed_ms - cue;
     if (silence <= PROACTIVE_SILENCE_MS) return;
-    // the ghost's progression moves at her pace, whether or not it sings —
-    // unless MIDI is still coming in, which already says where the harmony is
+    // the ghost's progression moves at her pace, unless MIDI is still coming in
     if (!midi_fresh()) {
         if (ghost_pos < 0) ghost_next_ms = Math.max(elapsed_ms, Math.max(cue, last_midi_ms) + prog_step_ms());
         while (elapsed_ms >= ghost_next_ms) {
@@ -1746,7 +1514,7 @@ function proactive_tick() {
     }
     if (elapsed_ms < next_proactive_ms) return;
     next_proactive_ms = elapsed_ms + proactive_gap_ms(autonomy_level, silence);
-    // Act 4 is one line: the next phrase waits until this one is nearly over
+    // act 4 is one line: the next phrase waits until this one is nearly over
     if (autonomy_level >= LINE_FROM) next_proactive_ms = Math.max(next_proactive_ms, line_end_ms - LINE_OVERLAP_MS);
     if (Math.random() < PROACTIVE_REST_P) return;          // a rest
     attempt_proactive();
@@ -1756,7 +1524,7 @@ function attempt_proactive() {
     if (seg_count < 2) return;
     if (clip_take() && !aligned_mode()) return;
 
-    // (never with aligned recall: a jump lands off its place in the loop)
+    // never while aligned: a jump lands off its place in the loop
     if (!aligned_mode() && autonomy_level > 0.6 && last_recalled_id !== null && Math.random() < ASSOC_P) {
         var jump_target = find_associative_target(last_recalled_id);
         if (jump_target !== null) {
@@ -1769,8 +1537,7 @@ function attempt_proactive() {
     }
 
     if (aligned_mode()) {
-        // thick only when she has finished: silent for a while, and with a
-        // form, past its last strophe (not in the rest before it)
+        // thick only when she has finished: silent for a while and, with a form, past its last strophe
         var thick = current_act === 4 && elapsed_ms - last_cue_ms() >= THICK_AFTER_MS && (!FORM_ON || form_ended());
         owe(thick ? THICK_VOICES : 1, "proactive", thick);
         return;
@@ -1788,10 +1555,8 @@ function attempt_proactive() {
     }
 }
 
-// ── associative recall ────────────────────────────────────────
-// Exhaustive TIV-distance scan over the available pool. At the
-// corpus sizes of a 3–5 minute piece (a few hundred segments) this
-// runs well under a millisecond, so no precomputed graph is kept.
+// -- associative recall --
+// exhaustive TIV-distance scan: a few hundred segments take well under 1 ms
 
 var last_assoc_dist = -1;
 
@@ -1824,10 +1589,8 @@ function find_associative_target(from_id) {
     return best_id;
 }
 
-// ── act-to-strategy mapping ───────────────────────────────────
-// Act 1 is the mirror (景随形动): the ghost answers with what was just
-// sung. Random is the control condition of the ablation, not a stage of
-// the piece, so no act maps to it — pin it with `strategy r`.
+// -- act-to-strategy mapping --
+// random is the ablation control only: no act maps to it (pin it with `strategy r`)
 var ACT_STRATEGIES = { 1: "m", 2: "a", 3: "h", 4: "h" };
 var STRATEGY_NAMES = { m: "Mirror", r: "Random", a: "Recency", h: "Harmony" };
 
@@ -1837,29 +1600,26 @@ function apply_act_strategy() {
     if (s && s !== STRATEGY) {
         STRATEGY = s;
         outlet(3, "strategy", STRATEGY_NAMES[s]);
-        post("ss.recall: act " + current_act + " → strategy " + STRATEGY_NAMES[s] + "\n");
+        post("ss.recall: act " + current_act + " -> strategy " + STRATEGY_NAMES[s] + "\n");
     }
 }
 
-// ── segment registry (mirrors ss.listener) ─────────────────────
-
+// -- segment registry (mirrors ss.listener) --
 var query_buf = null;          // cached Buffer reference for _query_chroma
 
-var segments = {};             // { id: { start, length, timestamp_ms } }
+var segments = {};             // { id: { start, length, timestamp_ms, ready, p_ok, ... } }
 var seg_ids  = [];             // ordered list of segment IDs
 var seg_count = 0;
 var first_seg_ts = -1;         // timestamp of first segment (for clock sync)
 
-// ── playback voice management (poly~ 8 voices) ────────────────
-
+// -- playback voice management (poly~ 8 voices) --
 var MAX_VOICES   = 8;
 var voice_active = [];
 var voice_tasks  = [];
-var voice_shadow = [];          // this voice is singing along with her now
+var voice_shadow = [];          // this voice is the shadow
 var voice_counter = 0;
 
-// which voices sound, for the device panel: a bitmask (voice 1 = bit 0),
-// sent out of outlet 3 as "voices <mask>" only when it changes
+// sounding voices for the panel: bitmask (voice 1 = bit 0), sent as `voices <mask>` on change
 var voices_sent = -1;
 
 function voices_report() {
@@ -1871,8 +1631,7 @@ function voices_report() {
 }
 
 function init_voices() {
-    // a release still scheduled from before must not fire into a voice
-    // that has been handed to a new recall since
+    // a release still scheduled must not fire into a voice handed to a new recall
     for (var t = 0; t < voice_tasks.length; t++) {
         if (voice_tasks[t] !== null) voice_tasks[t].cancel();
     }
@@ -1885,9 +1644,7 @@ function init_voices() {
         voice_tasks.push(null);
     }
     voice_counter = 0;
-    // one by one, never "mute 0 1": after a global mute poly~ ignores
-    // "mute <n> 0" for single instances until "mute 0 0" (poly~ reference;
-    // verified in Max 9.0.9 — every voice stayed silent)
+    // one by one, never "mute 0 1": after a global mute poly~ ignores "mute <n> 0" (verified in Max 9.0.9)
     for (var v = 1; v <= MAX_VOICES; v++) outlet(1, "mute", v, 1);
     voices_sent = -1;
     voices_report();
@@ -1906,21 +1663,17 @@ function allocate_voice() {
     return idx;
 }
 
-// Fades the voice out before the segment ends and frees it. A segment
-// ends where the next onset was detected, often in the middle of a held
-// sound, so a 30ms cut leaves every phrase ending as a chop. The release
-// is long enough to hear as a phrase ending (RELEASE_MS, never more than
-// 30% of the phrase) — the ghost lets go of a note instead of dropping it.
+// fades the voice out and frees it
+// - a segment ends at the next onset, often mid-note: a short cut sounds like a chop
 var RELEASE_SHARE = 0.4;        // of a short phrase
-var ATTACK_MS = 80;             // a return comes in over this (was 30)
-var RELEASE_MS = 400;           // 2026-11-30: 180 cut too hard (her words: the cuts could be kneaded softer)
+var ATTACK_MS = 80;
+var RELEASE_MS = 400;
 
 function release_ms(dur_ms) {
     return Math.max(30, Math.min(RELEASE_MS, RELEASE_SHARE * dur_ms));
 }
 
-// Once the fade is over the voice is muted (poly~ mute), so idle voices
-// cost no DSP; play_now unmutes it again.
+// once the fade is over the voice is muted so idle voices cost no DSP; play_now unmutes it
 var VOICE_MUTE_AFTER_MS = 30;      // after the end of the fade
 
 function make_muter(idx) {
@@ -1946,11 +1699,9 @@ function make_releaser(idx, fade_ms) {
     };
 }
 
-// ── chroma utilities ───────────────────────────────────────────
-
+// -- chroma utilities --
 function midi_to_chroma(notes) {
-    // Convert a set of MIDI note numbers to a 12-dim chroma vector.
-    // Each active pitch class gets weight 1.0 (binary chroma).
+    // binary chroma of the MIDI notes, normalized to sum 1
     var chroma = [0,0,0,0,0,0,0,0,0,0,0,0];
     for (var pitch in notes) {
         if (notes.hasOwnProperty(pitch) && notes[pitch]) {
@@ -1958,7 +1709,6 @@ function midi_to_chroma(notes) {
             chroma[pc] = 1.0;
         }
     }
-    // normalize so it sums to 1 (if any notes active)
     var total = 0;
     for (var i = 0; i < 12; i++) total += chroma[i];
     if (total > 0) {
@@ -1967,16 +1717,13 @@ function midi_to_chroma(notes) {
     return chroma;
 }
 
-// ── MIDI note input ────────────────────────────────────────────
-
+// -- MIDI note input --
 function note(pitch, velocity) {
     if (velocity > 0) {
         NOTE_HOLD[pitch] = true;
         if (chord_timer === null) chord_onset_t = take_ms();
     } else {
-        // a note-off neither cancels the pending query nor edits the
-        // snapshot: a staccato chord released inside the 60ms window
-        // must still be heard as the chord that was played
+        // a note-off keeps the snapshot: a staccato chord released inside the window still counts
         delete NOTE_HOLD[pitch];
         return;
     }
@@ -2003,26 +1750,20 @@ function on_chord_ready() {
     var count = 0;
     for (var k in notes) { if (notes.hasOwnProperty(k)) count++; }
     if (count === 0) return;
-    // a chord always sets the harmony in force (a MIDI clip looping with the
-    // accompaniment does this without anyone playing); it brings a recall
-    // only when the trigger is chord or both
+    // a chord always sets the harmony in force; it triggers a recall only with set_trigger chord|both
     last_midi_ms = elapsed_ms;
     remember_chord(chord_pcs(notes), midi_to_chroma(notes), "performer");
     var ckey = pcs_key(chord_pcs(notes));
     var ct = chord_onset_t >= 0 ? chord_onset_t : take_ms();
     var sl = song_loop_at(take_t0 + ct);
     if (sl >= 0) {
-        // Live's song position counts the loops: bars 1-4 are loop 0. It does
-        // not depend on when the take started or on which chord came first.
+        // Live's song position counts the loops: bars 1-4 are loop 0
         if (sl !== loop_index || loop_key === null) { loop_index = sl; loop_key = ckey; }
     }
     else if (loop_key === null) {
-        // The clip and the take start together, so the loop's first chord is
-        // the one heard at the start. If the first chord comes later than
-        // that (its note-on was missed, 2026-11-30: the loop was counted from
-        // the second bar and the ending ran one bar over), the loop is not
-        // opened on it: it opens on the chord that falls on a loop boundary
-        // of the beat clock (16 beats a loop).
+        // no song position: the clip and the take start together, so the first chord opens the loop
+        // - a first chord later than OPEN_LATE_MS (note-on missed) does not: the loop opens on
+        //   the chord within half a beat of a loop boundary of the beat clock
         var lm = beat_iv_ms > 0 ? beat_iv_ms * 4 * LOOP_BARS : 0;
         if (ct <= OPEN_LATE_MS) loop_key = ckey;
         else if (lm > 0) {
@@ -2033,7 +1774,7 @@ function on_chord_ready() {
     else if (ckey === loop_key && chord_onsets.length > 0 && chord_onsets[chord_onsets.length - 1].key !== loop_key) loop_index++;
     chord_onsets.push({ t: ct, key: ckey, loop: loop_index });
     if (ckey === loop_key) {
-        // where the song is, for the device's display: loop, strophe (-1 = rest), unit, ended
+        // for the panel: loop, strophe (-1 = rest), unit, ended
         var fnow = form_at(loop_index);
         outlet(3, "form", loop_index, fnow.section, fnow.unit, fnow.after !== undefined ? 1 : 0);
     }
@@ -2065,8 +1806,7 @@ function recall_now(notes) {
     }
 }
 
-// ── H strategy: harmony-aware kdtree query ─────────────────────
-
+// -- H strategy: harmony-aware kdtree query --
 function do_harmony_recall(notes) {
     harmony_query(midi_to_chroma(notes || NOTE_HOLD));
 }
@@ -2084,8 +1824,7 @@ function harmony_query(chroma) {
     outlet(0, "knearest", "_query_chroma", 5);
 }
 
-// ── anti-repetition filter ─────────────────────────────────────
-
+// -- anti-repetition filter --
 function filter_recent(pool) {
     if (recent_recalls.length === 0) return pool;
     var filtered = [];
@@ -2099,9 +1838,7 @@ function filter_recent(pool) {
     return filtered.length > 0 ? filtered : pool;
 }
 
-// An extra layer counts for anti-repetition, but the "last recalled"
-// phrase — what continuity, timbral re-ranking and the associative jump
-// start from — stays the one the query actually chose.
+// a layer counts for anti-repetition but does not become last_recalled_id
 function record_recall(seg_id, is_layer) {
     recent_recalls.push(seg_id);
     if (recent_recalls.length > RECENT_RECALL_SIZE) {
@@ -2110,8 +1847,7 @@ function record_recall(seg_id, is_layer) {
     if (!is_layer) last_recalled_id = seg_id;
 }
 
-// ── R strategy: random ─────────────────────────────────────────
-
+// -- R strategy: random --
 function do_random_recall() {
     var pool = filter_recent(get_available_ids());
     if (pool.length === 0) return;
@@ -2119,10 +1855,8 @@ function do_random_recall() {
     trigger_playback(pool[idx]);
 }
 
-// ── M strategy: mirror — the newest phrase that may be played ──
-// Act 1: what comes back is what was just sung. Only the phrase answered
-// last time is skipped, so the same one is not returned twice in a row
-// while the mirror still stays on the newest material.
+// -- M strategy: mirror, the newest phrase that may be played --
+// - skips the phrase answered last time, so the same one is not returned twice in a row
 
 function do_mirror_recall() {
     var pool = get_available_ids();
@@ -2132,8 +1866,7 @@ function do_mirror_recall() {
     trigger_playback(pick);
 }
 
-// ── A strategy: random among the newer 60% of what is available ─
-
+// -- A strategy: random among the newer 60% of what is available --
 function do_age_recall() {
     var pool = filter_recent(get_available_ids());
     if (pool.length === 0) return;
@@ -2142,19 +1875,12 @@ function do_age_recall() {
     trigger_playback(pool[idx]);
 }
 
-// ── layering: the wall is built from several memories at once ──
-// Act 3 is "a wall of sound made only of your past voice" and "several
-// shadows at once" (罔两问景). One phrase per chord cannot fill up: with
-// segments of at most 4s there would rarely be more than two voices.
-// From autonomy 0.4 a chord brings back the best two, from 0.6 the best
-// three of the harmony query — each of them compatible with the chord,
-// so the stack is a chord of memories, not a pile. Extra layers are
-// logged with source `layer`.
+// -- layering: several memories at once --
+// - harmony query: the best 2 from autonomy 0.4, the best 3 from 0.6; extra layers logged as `layer`
 
 var MAX_LAYERS = 3;
 
-// In Act 4 the wall thins out again: two layers from 0.85, and from 0.88
-// one — the departure ends as a single line.
+// act 4 thins again: 2 layers from 0.85, 1 from 0.88
 function layers_for(a) {
     var n = 1;
     if (a >= 0.4) n = 2;
@@ -2171,13 +1897,12 @@ function set_max_layers(v) {
     log_config();
 }
 
-// ── kdtree result handling ─────────────────────────────────────
-
+// -- kdtree result handling --
 function recall_result() {
     var args = arrayfromargs(arguments);
     if (args.length < 1) return;
 
-    // filter: available + not recently recalled, score with conflict + timbral
+    // available and not recently recalled; score = rank - conflict + timbral
     var scored = [];
     var alpha = 1.0 - autonomy_level * 0.8;
     for (var i = 0; i < args.length; i++) {
@@ -2194,23 +1919,19 @@ function recall_result() {
         }
         var rank_score = (args.length - i) / args.length;
 
-        // timbral re-ranking: at low autonomy prefer similar timbre
-        // to last recalled segment; at high autonomy prefer different
+        // timbral re-ranking against the last recalled segment
         var timbral_score = 0;
         if (last_recalled_desc && seg_descs[args[i]]) {
             var tdist = desc_distance(last_recalled_desc, seg_descs[args[i]]);
             var timbral_weight = 0.15;
-            // autonomy > 0.5: reward distance (transformation / 物化)
-            // autonomy < 0.5: reward proximity (mirror / 罔两)
+            // autonomy > 0.5 rewards distance, < 0.5 proximity
             timbral_score = (autonomy_level > 0.5 ? 1 : -1) * tdist * timbral_weight;
         }
 
         scored.push({ id: args[i], score: rank_score - alpha * conflict + timbral_score });
     }
 
-    // fallback: an available candidate even if recently recalled;
-    // if none of the kdtree hits is available, pick from the available
-    // pool at random rather than break the availability rules
+    // fallback: an available hit even if recently recalled; none -> random available segment
     if (scored.length === 0) {
         for (var i = 0; i < args.length; i++) {
             if (is_available(args[i])) { scored.push({ id: args[i], score: 0 }); break; }
@@ -2222,12 +1943,11 @@ function recall_result() {
         return;
     }
 
-    // sort by score descending
     scored.sort(function(a, b) { return b.score - a.score; });
 
     var best_id = scored[0].id;
 
-    // continuity bias: prefer temporally adjacent to last recalled
+    // continuity bias: prefer the segment after the last recalled
     if (last_recalled_id !== null && scored.length > 1 && autonomy_level < 0.6) {
         var last_idx = -1;
         for (var i = 0; i < seg_ids.length; i++) {
@@ -2261,16 +1981,14 @@ function recall_result() {
     }
 }
 
-// ── beat synchronization ──────────────────────────────────────
-// Recalls are queued and released on the next `beat` from Live's
-// transport. If the transport is stopped no beat ever comes, so a
-// timeout releases the queue anyway — the ghost must never go silent
-// because the performer did not press play.
+// -- beat synchronization --
+// - recalls wait for the next `beat` from Live's transport
+// - BEAT_TIMEOUT_MS releases them anyway when the transport is stopped
 
 var beat_sync        = true;
 var BEAT_TIMEOUT_MS  = 1500;
-var pending          = [];      // [{ id, requested_ms }]
-var beat_timeout     = null;    // Task
+var pending          = [];      // [{ id, requested_ms, source, strategy, scale, place }]
+var beat_timeout     = null;
 
 function trigger_playback(seg_id, scale, layer, n_layers) {
     if (scale === undefined) scale = 1;
@@ -2281,8 +1999,7 @@ function trigger_playback(seg_id, scale, layer, n_layers) {
         play_now(seg_id, 0, recall_source, STRATEGY, scale, place);
         return;
     }
-    // source and strategy are fixed now: by the time the beat comes a new
-    // chord or an act change may have overwritten the globals
+    // fix source and strategy now: a chord or act change may overwrite the globals before the beat
     pending.push({ id: seg_id, requested_ms: elapsed_ms,
                    source: recall_source, strategy: STRATEGY, scale: scale, place: place });
     if (beat_timeout === null) {
@@ -2324,36 +2041,13 @@ function set_beat_timeout(ms) {
     BEAT_TIMEOUT_MS = Math.max(0, ms);
 }
 
-// ── voice processing: 逐层离形 ─────────────────────────────────
-// One rule for the whole arc: each act takes one thing away from the
-// ghost's voice, and what is left is still recognisably hers.
-//
-//   Act 1 Mirror (a ~0.1)    nothing taken. The recording as it was, with
-//                            a faint, darker double (mirror) 22ms behind on the
-//                            other side, drifting ~8 cents flat.
-//   Act 2 Trace (a ~0.3)     the words are taken. erode subtracts the
-//                            phrase's percussive part (consonants, breath
-//                            noise): a voice without its words.
-//   Act 3 Wall (a ~0.6)      the body is taken. ring sends the voice into
-//                            comb filters tuned to the chord being played
-//                            and withdraws its direct sound by
-//                            sqrt(1 - ring^2): only what of her voice lies
-//                            on the chord's harmonics is left, with her
-//                            formants still on it.
-//   Act 4 Departure (a ~0.9) the voice itself is taken. ghost replaces it
-//                            by a pure tone that sings her pitch, at her
-//                            loudness, breathing where she breathed
-//                            (fluid.pitch~ / fluid.loudness~ on the
-//                            recording): the melody's outline remains.
-//
-// Each step stays when the next one comes (the words do not return), and
-// each lead fades in over a span of autonomy, so the acts blend. At the
-// top of the arc the ghost replaces the voice entirely, the chord's ring
-// has gone and the room has shrunk to a third: what is left is one line.
-// Background only, kept small: smear (a light fray, Act 2) and send (the
-// room). The v3 dissolve (random-phase spectral smear) is gone: in Act 4 it
-// put noise exactly where the line should be clean. Every term is 0 at
-// depth 0, where ss_voice passes plain play~ through unchanged.
+// -- voice processing: leaving the form --
+// - one arc over autonomy a; each act takes one thing away and what is left is still her
+// - act 1 mirror: a faint dark double 22 ms late on the other side, ~8 cents flat
+// - act 2 erode: the percussive part is subtracted (the words)
+// - act 3 ring: the chroma sieve, direct voice yields as sqrt(1 - ring^2) (the body)
+// - act 4 ghost: a pure tone on her pitch and loudness replaces the voice
+// - smear (act 2 grains) and send (room) support; every term is 0 at depth 0 (plain play~)
 
 var FX_DEPTH      = 1.0;
 var MIRROR_MAX    = 0.35;
@@ -2362,7 +2056,7 @@ var RING_MAX      = 0.8;
 var GHOST_MAX     = 1.0;
 var SMEAR_MAX_MS  = 45;
 var SEND_MAX      = 0.32;
-var SEND_PULL     = 0.3;      // act 4 keeps most of its room (0.7 before 2026-11-30: she asked for acts 3 and 4 richer)     // the room is a place, not a tail: enough to set the ghost back, not to wash the ending
+var SEND_PULL     = 0.3;      // share of the send pulled back in act 4
 
 function smoothstep(lo, hi, x) {
     if (x <= lo) return 0;
@@ -2371,9 +2065,7 @@ function smoothstep(lo, hi, x) {
     return t * t * (3 - 2 * t);
 }
 
-// conflict (0..1, see harmony_conflict): how much this phrase clashes with
-// the harmony in force. Subtractive harmonization deepens the chroma sieve
-// with it — see below.
+// conflict 0..1 (harmony_conflict) deepens the sieve, see subtractive harmonization
 function fx_params(a, depth, conflict) {
     a = Math.max(0, Math.min(1, a));
     depth = Math.max(0, Math.min(1, depth));
@@ -2390,31 +2082,15 @@ function fx_params(a, depth, conflict) {
     };
 }
 
-// ── subtractive harmonization ──────────────────────────────────
-// Harmonize by taking away, not by transposing. A recalled phrase that does
-// not fit the harmony in force is not shifted to fit: what of it lies off
-// the chord is removed by the chroma sieve, the more the less it fits, and
-// what is left is still her. The measure is the one the harmony query
-// ranks by, so the retrieval criterion becomes the depth of processing.
-//   ring = base(a) + (SUB_TOP − base(a)) × SUBTRACT × s(0.15, 0.35, a) × s(0.15, 0.6, conflict)
-// The direct voice yields as √(1 − ring²); a conflict of 0.6 or more takes
-// ring to SUB_TOP (0.8), where the direct voice is at 0.6 and what lies off
-// the chord is about 9dB down. It is never removed entirely: the sieve on
-// its own is thin, and the phrase must stay her voice.
-// Act 1 takes nothing away (s = 0). From act 2 a phrase that fits comes back
-// almost as it was, one that clashes is sieved down to the chord's pitch
-// classes. In act 3 base(a) — the wall ringing on the chord — stays the
-// floor. In act 4 the sieve also carries the pure-tone line, so the line
-// steps aside where it would clash. fx_depth 0 (and ablation) makes it 0.
-//   conflict = 0.5 × min(1, compute_conflict(chord, phrase))     semitone clashes
-//            + 0.5 × clamp((off − 0.35) / 0.45, 0, 1)             share off the chord
-// off = share of the phrase's chroma on pitch classes outside the chord
-// (what the sieve would take away; ~0.35 is the passing-tone share of a
-// phrase that does fit). No harmony in force → 0.
+// -- subtractive harmonization --
+// - what of a phrase lies off the chord is attenuated by the sieve, the more the less it fits
+// - ring = base(a) + (SUB_TOP - base(a)) x SUBTRACT x s(0.15, 0.35, a) x s(SUB_FROM, SUB_FULL, conflict)
+// - conflict = 0.5 x min(1, compute_conflict) + 0.5 x clamp((off - OFF_FIT) / OFF_SPAN, 0, 1)
+// - off: share of the phrase's chroma outside the chord; no harmony in force -> 0
+// - in an aligned take conflict reads ~0.6-0.75 (her own non-chord notes), so the sieve sits at SUB_TOP
 
 var SUBTRACT = 1.0;
-var SUB_TOP  = 0.55;            // the deepest it sieves: the direct voice stays at √(1 − 0.55²) ≈ 0.83.
-                              // At 1.0 only the sieve sounded, and on its own it is thin and whistling
+var SUB_TOP  = 0.55;            // deepest sieve: direct voice stays at sqrt(1 - 0.55^2) ~ 0.83 (alone the sieve whistles)
 var SUB_FROM = 0.15;          // below this a phrase counts as fitting
 var SUB_FULL = 0.6;           // from here on it is sieved all the way
 var OFF_FIT  = 0.35;
@@ -2427,18 +2103,10 @@ function set_subtract(v) {
     log_config();
 }
 
-// ── a part of its own: the phrase moved to an interval that fits the chord
-// The ghost does not only repeat her. A returning phrase can be sung a third
-// or a fourth away from where she sang it — the interval is chosen per
-// phrase so that as much of it as possible lands on the chord in force
-// (harmony_shift) — and what still lies off the chord is then thinned by the
-// sieve as before: the conflict is measured on the moved phrase. The voice
-// patch shifts pitch without changing length, so the phrase keeps its place.
-//   Act 2  below her: the same line as its lower part (the shadow under her)
-//   Acts 3 and 4  at pitch: it is already singing a different line
-//   after the last strophe: the takes that sound together take three parts —
-//          at pitch, above, below
-// set_harmony 0 keeps every phrase at pitch. fx_depth 0 does too.
+// -- a part of its own: the phrase moved to an interval that fits the chord --
+// - harmony_shift picks the role's interval with the best chord_fit; the sieve then works on the moved phrase
+// - the voice patch shifts pitch without changing length, so the phrase keeps its place
+// - set_harmony 0 or fx_depth 0: every phrase at pitch
 
 var HARMONY = 1;
 var HARM_BELOW = [-3, -4, -5];
@@ -2446,10 +2114,10 @@ var HARM_ABOVE = [3, 4, 5];
 var HARM_WIDE  = [-5, -7, -8, -9];
 var CANON_PART = 0;             // set_canon_part 1: act 3's canon a fourth to a sixth below
 
-function set_canon_part(v) { CANON_PART = v > 0 ? 1 : 0; }   // act 3's canon: a fourth to a sixth below (2026-11-30: -3 to -5 sounded a little strange)
+function set_canon_part(v) { CANON_PART = v > 0 ? 1 : 0; }
 var WIDE_MARGIN = 0.05;
-var HARM_LATENCY_MS = 0;       // set_harm_latency: what the pitch shifter delays, sent by the patch
-var harm_reported = false;     // the patch reports it once DSP runs (0 for groove~): the audio engine is on
+var HARM_LATENCY_MS = 0;       // set_harm_latency: the shadow shifter's delay, reported by the patch
+var harm_reported = false;     // reported once DSP runs: the audio engine is on
 
 function set_harmony(v) {
     HARMONY = v > 0 ? 1 : 0;
@@ -2475,8 +2143,7 @@ function shifted_chroma(c, k) {
     return out;
 }
 
-// how well a chroma sits on the chord: its share on chord tones minus its
-// semitone clashes with them
+// share of the chroma on chord tones minus its semitone clashes with them
 function chord_fit(c, pcs) {
     var chord = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     var i, total = 0, on = 0;
@@ -2490,9 +2157,8 @@ function chord_fit(c, pcs) {
     return on / total - compute_conflict(chord, c);
 }
 
-// the interval (semitones) for this phrase in this role: "below", "above"
-// or none. Of the role's intervals the one that fits the chord best; the
-// smaller one when they fit equally. 0 when there is nothing to judge by.
+// semitones for this phrase in this role (below | above | wide), 0 when there is nothing to judge by
+// - ties keep the smaller interval
 function harmony_shift(seg_id, role, avoid) {
     if (!HARMONY || FX_DEPTH <= 0 || ablation_mode !== "off") return 0;
     if (role !== "below" && role !== "above" && role !== "wide") return 0;
@@ -2507,25 +2173,18 @@ function harmony_shift(seg_id, role, avoid) {
         if (f > best_fit + 1e-9) { second = best_fit > -1e9 ? best : null; second_fit = best_fit; best_fit = f; best = cand[i]; }
         else if (f > second_fit + 1e-9) { second = cand[i]; second_fit = f; }
     }
-    return second !== null && second_fit >= best_fit - STRAY_FIT && stray() ? second : best;      // chance, held on a lead
+    return second !== null && second_fit >= best_fit - STRAY_FIT && stray() ? second : best;
 }
 
 function harmony_role(thick, layer) {
-    // the last line of the ending: the parts come back to one pitch. Takes of
-    // the same note differ by a few cents, and as pure tones they beat slowly
-    // against each other — the difference between her selves, made audible.
+    // the ending's last line: all parts at one pitch
     var f = form_now();
     if (thick && f.after !== undefined && f.after >= ENDING_LOOPS - 1) return "none";
-    if (thick && f.after !== undefined && !ENDING_PARTS) return "none";   // the ending at her pitch (2026-11-30: moved pure tones read as atonal)
+    if (thick && f.after !== undefined && !ENDING_PARTS) return "none";   // set_ending_parts 1: three parts
     if (thick) return ["none", "above", "below"][layer % 3];
-    // The shifter has no formant correction: a moved voice sounds smaller or
-    // larger. Downward by a third reads as a darker shadow of her; upward
-    // reads as a different, smaller person — so her recorded voice is only
-    // ever moved down, in act 2. Above is left to the pure tones of the
-    // ending, which have no formants to lose. Act 3's canon is already a
-    // different line and stays at pitch.
-    if (current_act === 2) return SHADOW_UNISON ? "none" : "below";   // with a unison shadow: at her pitch, set apart by space
-    if (current_act === 3 && layer === 0 && CANON_PART) return "wide";   // off since 2026-11-30: a part under the canon sounded strange
+    // her recorded voice is only moved down: moved up it reads as a smaller person
+    if (current_act === 2) return SHADOW_UNISON ? "none" : "below";
+    if (current_act === 3 && layer === 0 && CANON_PART) return "wide";
     return "none";
 }
 
@@ -2555,12 +2214,10 @@ function set_fx_depth(v) {
     log_config();
 }
 
-// ── where the ghost stands ─────────────────────────────────────
-// Another person standing elsewhere: one place, not a scatter. Close to
-// the singer at low autonomy, then steadily off to one side (SIDE, drawn
-// once per take, or set with set_side). Each recall only moves ±0.04
-// around it. In Act 3 the extra layers stand either side of it, a choir
-// around the one voice; in Act 4 they gather on its side.
+// -- where the ghost stands --
+// - older placement, used when spatial_place() returns null (set_space 0, ablation, fx_depth 0)
+// - one place that moves to SIDE with autonomy; each recall jitters +-POS_JITTER
+// - act 3 layers stand either side of it, act 4 layers gather on its side
 
 var SIDE = 1;                          // +1 right, -1 left
 var side_pinned = false;
@@ -2593,9 +2250,8 @@ function placement(a, layer, n) {
     return { pan: Math.max(0.05, Math.min(0.95, home + off + jitter)) };
 }
 
-// The mirror double stands opposite the voice: reflected about the centre
-// and at least MIRROR_SPREAD from it, so a voice in the middle gets its
-// double to one side instead of comb-filtering against itself.
+// the mirror double: reflected about the centre, at least MIRROR_SPREAD from it
+// - so a centred voice does not comb-filter against its own double
 var MIRROR_SPREAD = 0.4;
 
 function mirror_pan(pan) {
@@ -2604,29 +2260,18 @@ function mirror_pan(pan) {
     return Math.max(0.02, Math.min(0.98, 0.5 + d));
 }
 
-// ── III: the chroma sieve (ss_sieve) ──────────────────────────
-// The phrase was chosen by its chroma; in Act 3 only the chord's chroma
-// of it sounds. ss_sieve (pfft~ 8192) multiplies the spectrum of the ring
-// bus by a mask from buffer~ ss_chroma_sieve: 1 where a bin's pitch class
-// is a tone of the chord in force, falling off by a gaussian of 0.5
-// semitone (wider at low frequencies, where one bin spans more than a
-// semitone), 0 elsewhere. It is a mask on her own spectrum, so her
-// formants, vibrato and breath shape stay on what passes. The chord in
-// force is hers while she plays and the ghost's own progression when she
-// rests (current_pcs); before any chord, the recalled phrase's chroma.
-// A comb bank was tried first: with the narrow teeth a ringing comb needs,
-// a sung voice with vibrato hardly excites it — what came out was a faint
-// hum, not her voice on the chord.
+// -- III: the chroma sieve (ss_sieve) --
+// - ss_sieve (pfft~ 8192) multiplies the ring bus by buffer~ ss_chroma_sieve
+// - mask: 1 on the chord's pitch classes in every octave, gaussian SIEVE_SIGMA semitones, 0 elsewhere
+// - wider at low frequencies, where one bin spans more than a semitone
+// - chord: current_pcs, else the recalled phrase's chroma
 
 var SIEVE_BUFFER = "ss_chroma_sieve";
 var SIEVE_FFT = 8192;
 var SIEVE_SIGMA = 0.5;         // semitones
 var SIEVE_LO_HZ = 70;
-// Above her fundamentals and first formants the sieve leaves single thin
-// partials standing on their own, and those read as whistling. The mask
-// therefore fades out between SIEVE_SOFT_HZ and SIEVE_HI_HZ (raised cosine
-// over log frequency): the sieved layer carries the notes, the air above
-// them stays with the direct voice.
+// the mask fades out from SIEVE_SOFT_HZ to SIEVE_HI_HZ (raised cosine, log frequency)
+// - single thin partials up there read as whistling
 var SIEVE_SOFT_HZ = 1500;
 var SIEVE_HI_HZ = 4000;
 var sieve_buf = null;
@@ -2698,15 +2343,13 @@ function send_ring(pcs, a) {
     outlet(3, "sieve", pcs_bits(pcs));
 }
 
-// A voice taken over while it still sounds would jump its playhead under
-// full gain and click: it is first faded to 0 in STEAL_FADE_MS, and the
-// new phrase starts STEAL_WAIT_MS later.
+// a stolen voice is faded in STEAL_FADE_MS and restarted STEAL_WAIT_MS later, or its jump clicks
 var STEAL_FADE_MS = 5;
 var STEAL_WAIT_MS = 6;
 
 function play_now(seg_id, waited_ms, source, strat, scale, place) {
     if (source === undefined) source = recall_source;
-    if (MUTED && source !== "test") return;      // the mute holds everything back, not the soundcheck
+    if (MUTED && source !== "test") return;      // the mute holds everything back except the leak test
     if (strat === undefined)  strat  = STRATEGY;
     if (scale === undefined)  scale  = 1;
     if (place === undefined)  place  = { layer: 0, n: 1, pcs: ring_pcs_for(seg_id) };
@@ -2719,7 +2362,6 @@ function play_now(seg_id, waited_ms, source, strat, scale, place) {
     var voice_idx = allocate_voice();
     var stolen = voice_active[voice_idx];
 
-    // cancel pending release if this voice was stolen
     if (voice_tasks[voice_idx] !== null) {
         voice_tasks[voice_idx].cancel();
         voice_tasks[voice_idx] = null;
@@ -2753,7 +2395,7 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
 
     var gain;
     if (place.gain !== undefined) {
-        gain = place.gain;                     // aligned recall: thin or thick, no chance
+        gain = place.gain;                     // no random gain
     } else {
         gain = 0.3 + autonomy_level * 0.5;
         if (ablation_mode === "off") gain += Math.random() * 0.1 - 0.05;
@@ -2766,11 +2408,7 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
     var conflict = harmony_conflict(seg_id, harm);
     var sp = place.space || null;
     if (sp) {
-        // tonal distance is spatial distance: a phrase that fits the chord
-        // now sounding stands where its role puts it; the less it fits, the
-        // further out and back it is pushed, and the wider it gets. The same
-        // number already decides how deeply the sieve thins it, so one
-        // measure has three consequences: which phrase, how much of it, where.
+        // the conflict with the chord pushes the phrase out, back and wide
         sp = { pan: 0.5 + (sp.pan - 0.5) * (1 + TONAL_OUT * conflict),
                depth: clamp01(sp.depth + TONAL_DEPTH * conflict),
                width: clamp01(sp.width + TONAL_WIDTH * conflict) };
@@ -2783,10 +2421,10 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
 
     var fx = fx_params(autonomy_level, FX_DEPTH, conflict);
     var src = place.src ? 1 : 0;
-    var hcopy = harm !== 0 && !src && !place.shadow;   // the voice copies the phrase and moves it (p harm)
-    if (hcopy) fx.smear = 0;        // the grain cloud reads the memory itself and would stay at her pitch
+    var hcopy = harm !== 0 && !src && !place.shadow;   // p harm copies the phrase and moves it (groove~)
+    if (hcopy) fx.smear = 0;        // the grain cloud reads the memory at her pitch
     if (src) {
-        // the words alone: nothing is taken from them and nothing added but a little room
+        // the words alone: only a little room
         fx.mirror = 0; fx.erode = 0; fx.ring = 0; fx.ghost = 0; fx.smear = 0;
     }
     if (sp && !src) {
@@ -2794,8 +2432,7 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
         fx.mirror = Math.max(fx.mirror, 0.5 * sp.width);
     }
     if (place.shadow) {
-        // what is being recorded now: nothing may read ahead of it (grains),
-        // and its percussive part does not exist yet
+        // shadow: nothing may read ahead of the recording, and no percussive part exists yet
         fx.mirror = 0; fx.erode = 0; fx.smear = 0; fx.ghost = 0;
     }
     voice_shadow[voice_idx] = !!place.shadow;
@@ -2804,8 +2441,7 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
     if (FORM_ON && form_now().after !== undefined) fx.ghost = Math.min(fx.ghost, ENDING_GHOST);
     if (fx.ring > 0) send_ring(place.pcs, autonomy_level);
 
-    // outlet 1 → poly~ ss_voice: target voice, then its settings, then
-    // jump/ramp. Gains are line~ lists (target, ms).
+    // outlet 1 -> poly~ ss_voice: target, settings, jump/ramp, gains. Gains are line~ lists (target, ms)
     outlet(1, "target", voice_idx + 1);
     outlet(1, "mirror", fx.mirror);
     outlet(1, "erode", seg.p_ok ? fx.erode : 0);
@@ -2817,28 +2453,24 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
     outlet(1, "src", src);
     outlet(1, "far", sp ? clamp01(sp.depth) : 0);
     if (place.rev) {
-        outlet(1, "jump", end_ms);             // the same window, the other way
+        outlet(1, "jump", end_ms);             // reversed: the same window, the other way
         outlet(1, "ramp", start_ms, dur_ms);
     } else {
         outlet(1, "jump", start_ms);
         outlet(1, "ramp", end_ms, dur_ms);
     }
-    // the moved phrase: p harm copies it out of the memory into the voice's
-    // own buffer (eroded as it goes) and groove~ plays the copy. After the
-    // jump, so the onset closes the shifted path before the copy opens it.
+    // after the jump, so the onset closes the shifted path before the copy opens it
     if (hcopy) {
         var nfr = Math.round(dur_ms * sr / 1000);
         outlet(1, "hseg", seg.start, nfr, place.rev ? -1 : 1, place.rev ? dur_ms : 0,
                seg.p_ok ? -fx.erode : 0);
     }
-    // gains last: these messages reach the audio thread one by one, and a
-    // gain that opens before the jump has landed plays a few ms of wherever
-    // the voice stood before — a tick at the start of the phrase
+    // gains last: messages reach the audio thread one by one
+    // - a gain opened before the jump has landed plays a few ms of the old position (a tick)
     var atk = place.attack || ATTACK_MS;
     var mv = sp && dur_ms >= MOVE_MIN_MS ? movement(place.move, pan) : null;
     if (mv) {
-        // two breakpoints on each line~: in over the attack, then on to where
-        // the phrase will be when its release begins
+        // two breakpoints per line~: in over the attack, then on to where the release begins
         var glide = Math.max(1, dur_ms - atk - (place.release !== undefined ? place.release : release_ms(dur_ms)));
         var hp = Math.PI * 0.5, g0 = gain * mv.gain0, g1 = gain * mv.gain1;
         var m0 = mirror_pan(mv.pan0), m1 = mirror_pan(mv.pan1);
@@ -2855,8 +2487,7 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
 
     if (source === "proactive" || source === "assoc") {
         line_end_ms = elapsed_ms + dur_ms;
-        // the request was scheduled before this phrase's length was known
-        // (kdtree, beat): in Act 4 the next one waits for it here
+        // act 4: the next proactive recall waits for this phrase (its length was not known when queued)
         if (autonomy_level >= LINE_FROM) next_proactive_ms = Math.max(next_proactive_ms, line_end_ms - LINE_OVERLAP_MS);
     }
     if (!place.shadow) {
@@ -2869,19 +2500,18 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
     outlet(2, "/ss/recall/tension", tension);
     outlet(2, "/ss/recall/quantize", waited_ms);
     outlet(2, "/ss/log/recall", seg_id, strat, voice_idx + 1, autonomy_level, pan, dur_ms, tension, source);
-    // v3 columns kept in place (shadow and dissolve are no longer used: 0)
+    // columns 5 and 8 are always 0, so older logs line up
     outlet(2, "/ss/log/fx", seg_id, voice_idx + 1, FX_DEPTH, fx.smear, 0, fx.send, fx.erode, 0,
            fx.mirror, fx.ring, fx.ghost, conflict, harm);
 
-    // a shifted phrase comes out of the shifter late: its release waits for it
+    // place.late: a shifted voice comes out late, its release waits for it
     var rel = place.release !== undefined ? place.release : release_ms(dur_ms);
     var t = new Task(make_releaser(voice_idx, rel));
     t.schedule(Math.max(0, dur_ms + (place.late || 0) - rel));
     voice_tasks[voice_idx] = t;
 }
 
-// ── segment registry ───────────────────────────────────────────
-
+// -- segment registry --
 function segment(id, start, length, ts_ms) {
     if (first_seg_ts < 0) {
         first_seg_ts = ts_ms;
@@ -2891,7 +2521,7 @@ function segment(id, start, length, ts_ms) {
         start: start,
         length: length,
         timestamp_ms: ts_ms - first_seg_ts,
-        ready: false,             // set by seg_ready from ss.listener
+        ready: false,             // set by seg_ready
         p_ok: false
     };
     seg_ids.push(id);
@@ -2900,8 +2530,7 @@ function segment(id, start, length, ts_ms) {
     tag_segment(id, ts_ms);
 }
 
-// ── strategy switch ────────────────────────────────────────────
-
+// -- strategy switch --
 function strategy(s) {
     s = s.toString().toLowerCase();
     if (s === "auto") {
@@ -2915,19 +2544,14 @@ function strategy(s) {
         strategy_pinned = true;
         STRATEGY = s;
         outlet(3, "strategy", STRATEGY_NAMES[s]);
-        post("ss.recall: strategy → " + STRATEGY_NAMES[s] + "\n");
+        post("ss.recall: strategy -> " + STRATEGY_NAMES[s] + "\n");
         log_config();
     }
 }
 
-// ── ablation: one message per condition ────────────────────────
-// `ablation r|a|h` makes every recall identical except for which phrase
-// is chosen: that strategy pinned, processing 0, one layer, no proactive
-// recall (so no progression continuation, no associative leap), the voice
-// in the centre, no random gain. Beat sync is left as it is (the same in
-// every condition). `ablation off` restores what was set before and lets
-// the acts choose the strategy again. /ss/log/config records the state at
-// every change, so the log says under which condition each recall ran.
+// -- ablation: one message per condition --
+// - one message per condition: strategy pinned, fx_depth 0, one layer, no proactive, centred, no random gain
+// - beat sync is left as it is; `ablation off` restores the previous settings and `strategy auto`
 
 var ablation_mode = "off";
 var ablation_saved = null;
@@ -2967,8 +2591,7 @@ function log_config() {
            FX_DEPTH, MAX_LAYERS, beat_sync ? 1 : 0, TRIGGER, SUBTRACT);
 }
 
-// ── autonomy / act input ───────────────────────────────────────
-
+// -- autonomy / act input --
 function autonomy(val) {
     autonomy_level = Math.max(0, Math.min(1, val));
     elapsed_ms += 100;
@@ -2994,10 +2617,8 @@ function act(n) {
     apply_act_strategy();
 }
 
-// ── memory layers: classification + availability ──────────────
-// Order matters: a segment from the first 30s is "immediate" while it
-// is fresh and only becomes "origin" after that — otherwise Act 1
-// (which needs immediate, forbids origin) would have nothing to play.
+// -- memory layers: classification + availability --
+// immediate is checked before origin, or act 1 (immediate only) has nothing to play
 
 function classify(seg) {
     var age = elapsed_ms - seg.timestamp_ms;
@@ -3045,8 +2666,7 @@ function get_available_ids() {
     return available;
 }
 
-// ── utilities ──────────────────────────────────────────────────
-
+// -- utilities --
 // only a positive number is a rate (see ss_listener_logic.js)
 function set_samplerate(v) {
     if (typeof v !== "number" || !(v > 0)) return;
@@ -3087,7 +2707,7 @@ function clear() {
     current_pcs = null;
     last_sieve_key = "";
     reset_aligned();
-    if (!side_pinned) SIDE = Math.random() < 0.5 ? -1 : 1;   // a new take: the ghost picks its side
+    if (!side_pinned) SIDE = Math.random() < 0.5 ? -1 : 1;   // the ghost picks its side per take
     pending = [];
     if (beat_timeout !== null) { beat_timeout.cancel(); beat_timeout = null; }
     post("ss.recall: cleared\n");
@@ -3095,7 +2715,7 @@ function clear() {
 }
 
 function loadbang() {
-    // sample rate arrives via set_samplerate from [adstatus sr] in the patch
+    // the sample rate arrives via set_samplerate from [adstatus sr]
     init_voices();
     query_buf = new Buffer("_query_chroma");
     query_buf.send("sizeinsamps", 12);

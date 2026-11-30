@@ -1,11 +1,6 @@
-"""Layout check for the Max patches.
-
-For every patcher in m4l/*.maxpat (subpatchers included) prints: objects,
-comments, overlapping boxes, cords that run upward, cords that pass through
-another box. With a directory argument it also draws each patcher to a PNG.
-
-    python3 tools/patch_layout.py [out_dir]
-"""
+"""Layout check for every patcher in m4l/*.maxpat, subpatchers included.
+- Prints objects, comments, overlapping boxes, cords running upward, cords through another box.
+- python3 tools/patch_layout.py [out_dir]: also draws each patcher to a PNG."""
 import json,sys,os,glob
 out=sys.argv[1] if len(sys.argv)>1 else None
 if out:
@@ -16,7 +11,7 @@ if out:
 def inter(a,b,m=0):
     return a[0]<b[0]+b[2]-m and b[0]<a[0]+a[2]-m and a[1]<b[1]+b[3]-m and b[1]<a[1]+a[3]-m
 def crosses(x1,y1,x2,y2,r,n=40):
-    # does the segment pass through the inside of the box (sampled)
+    # - sampled at n points
     for k in range(1,n):
         x=x1+(x2-x1)*k/n; y=y1+(y2-y1)*k/n
         if r[0]+1<x<r[0]+r[2]-1 and r[1]+1<y<r[1]+r[3]-1: return True
@@ -24,10 +19,10 @@ def crosses(x1,y1,x2,y2,r,n=40):
 def txt(boxes,i):
     return next((b.get('text') or b['maxclass'])[:24] for b in boxes if b['id']==i)
 def port(r,n,k):
-    # x of inlet/outlet k of n on a box: they are spread from the left edge to the right edge
+    # - ports are spread evenly from the left edge to the right edge
     return r[0]+10 if n<=1 else r[0]+10+(r[2]-20)*k/(n-1)
 def walk(p,name,rows):
-    panels=[b['box'] for b in p.get('boxes',[]) if b['box'].get('maxclass')=='panel']      # section backgrounds: not objects
+    panels=[b['box'] for b in p.get('boxes',[]) if b['box'].get('maxclass')=='panel']      # band backgrounds, not objects
     boxes=[b['box'] for b in p.get('boxes',[]) if b['box'].get('maxclass')!='panel']
     lines=[l['patchline'] for l in p.get('lines',[])]
     rect={b['id']:b.get('patching_rect',[0,0,0,0]) for b in boxes}
@@ -39,7 +34,6 @@ def walk(p,name,rows):
         for j in range(i+1,len(boxes)):
             if inter(rect[boxes[i]['id']],rect[boxes[j]['id']],2):
                 ov+=1; pairs.append((boxes[i].get('text',boxes[i]['maxclass'])[:30],boxes[j].get('text',boxes[j]['maxclass'])[:30]))
-    # cords running upward (dest above source) and cords passing through a third box
     up=0; through=0; hits=[]
     for l in lines:
         s=rect.get(l['source'][0]); d=rect.get(l['destination'][0])
@@ -55,7 +49,6 @@ def walk(p,name,rows):
         if hit:
             through+=1; hits.append((txt(boxes,l['source'][0]),txt(boxes,l['destination'][0]),(hit.get('text') or hit['maxclass'])[:24]))
     rows.append((name,len(objs),len(com),ov,up,through,len(lines),pairs[:4] or hits))
-    # render
     if boxes and out:
         xs=[r[0]+r[2] for r in rect.values()]; ys=[r[1]+r[3] for r in rect.values()]
         W=max(xs)+40; H=max(ys)+40

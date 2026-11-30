@@ -1,29 +1,9 @@
-"""python3 flat.py <a.maxpat> <b.maxpat>: do the two top-level patchers behave the same once [p name]
-boxes are opened out? Compares objects, every connection (through inlets and outlets), and the
-firing order of every message fan-out (right to left, then bottom to top)."""
+"""Do two patches behave the same once [p name] boxes are opened out?
+- Compares objects, every connection (through inlets and outlets) and the firing order of every message fan-out.
+- python3 tools/patch_equal.py <a.maxpat> <b.maxpat>"""
 import json,sys
-def flat(pt,prefix=''):
-    by={b['box']['id']:b['box'] for b in pt['boxes']}
-    objs={}; edges={}          # edges[(src,outlet)] = ordered list of (dst,inlet); ids are prefixed
-    for i,b in by.items():
-        if b['maxclass'] in('panel',): continue
-        objs[prefix+i]=b
-    for l in pt['lines']:
-        p=l['patchline']; edges.setdefault((prefix+p['source'][0],p['source'][1]),[]).append((prefix+p['destination'][0],p['destination'][1]))
-    for k in edges: edges[k].sort(key=lambda d:(-objs[d[0]]['patching_rect'][0],-objs[d[0]]['patching_rect'][1]))
-    subs={}
-    for i,b in by.items():
-        if 'patcher' in b and b.get('text','').startswith('p ') :
-            o,e=flat(b['patcher'],prefix+i+'/')
-            ins=sorted([k for k,v in o.items() if v['maxclass']=='inlet' and k.count('/')==(prefix+i+'/').count('/')],key=lambda k:o[k]['patching_rect'][0])
-            outs=sorted([k for k,v in o.items() if v['maxclass']=='outlet' and k.count('/')==(prefix+i+'/').count('/')],key=lambda k:o[k]['patching_rect'][0])
-            subs[prefix+i]=(ins,outs); objs.update(o); edges.update(e)
-    return objs,edges,subs if prefix=='' else None
-def resolve(pt):
-    objs,edges,_=flat3(pt)
-    return objs,edges
 def flat3(pt):
-    # full recursive flatten with proxy elimination
+    # - flatten recursively; [p] boxes and their inlets/outlets are proxies, removed below
     objs={}; edges={}; subs={}
     def walk(pt,prefix):
         by={b['box']['id']:b['box'] for b in pt['boxes']}
@@ -43,7 +23,7 @@ def flat3(pt):
                 subs[prefix+i]=([prefix+i+'/'+x['id'] for x in ins],[prefix+i+'/'+x['id'] for x in outs])
     walk(pt,'')
     def targets(d):
-        # follow a destination through subpatcher inlets / outlets to real objects, keeping order
+        # - follow a destination through subpatcher inlets/outlets to real objects, keeping order
         o,inl=d; b=objs[o]
         if o in subs:
             out=[]

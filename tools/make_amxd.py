@@ -1,18 +1,7 @@
 #!/usr/bin/env python3
-"""
-Build the Max for Live devices from the patches.
-
-Live loads .amxd, not .maxpat. An unfrozen .amxd is the patcher JSON
-behind a 32-byte header, so the three devices can be written straight
-from m4l/ss.<name>.maxpat instead of being pasted into an empty device
-by hand. Run this after any change to a device patch:
-
-    python3 tools/make_amxd.py
-
-The devices are written next to their patches (m4l/ss.<name>.amxd), where
-the js, poly~ and pfft~ objects find the files they need. They are build
-products and are not tracked.
-"""
+"""Build the .amxd devices from m4l/ss.<name>.maxpat (an unfrozen .amxd is the patcher JSON behind a 32-byte header).
+- Run after any change to a device patch: python3 tools/make_amxd.py
+- Written next to the patches, where js, poly~ and pfft~ find their files; build products, not tracked."""
 
 import json
 import os
@@ -22,7 +11,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 M4L = os.path.join(HERE, "..", "m4l")
 
-# device type tag in the header: audio effect, instrument, MIDI effect
+# device type tag in the header
 AUDIO_EFFECT, INSTRUMENT = b"aaaa", b"iiii"
 
 DEVICES = {
@@ -32,10 +21,8 @@ DEVICES = {
 }
 
 
-# A device saved by Max carries a "project" block in its patcher (the device
-# type repeated as amxdtype). Without it Live's Max tries to make a project
-# of the file and posts "a project without a name is like a day without
-# sunshine. fatal." on every load. The block below is the one Max writes.
+# - the "project" block Max writes into a saved device (device type repeated as amxdtype)
+# - without it Live's Max posts "a project without a name is ... fatal." on every load
 def project(kind):
     return {
         "version": 1, "creationdate": 3590052493, "modificationdate": 3590052493,

@@ -1,8 +1,6 @@
 "use strict";
-// Structural checks on the Max patches themselves. The logic tests run
-// the js files under node and never open a patch, so a patchcord into
-// an inlet that does not exist, a missing abstraction or a message the
-// js has no function for would only show up as red text in Max.
+// - Structural checks on the .maxpat files: the logic tests never open a patch.
+// - A cord into a missing inlet, a missing abstraction or a message with no js function shows only in Max.
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
@@ -15,7 +13,7 @@ const PATCHES = fs.readdirSync(DIR).filter(f => f.endsWith(".maxpat"));
 function load(file) {
     return JSON.parse(fs.readFileSync(path.join(DIR, file), "utf8")).patcher;
 }
-// every patcher in a file, subpatchers included: [{ where, patcher }]
+// - every patcher in a file, subpatchers included: [{ where, patcher }]
 function patchers(file) {
     const out = [];
     (function walk(p, where) {
@@ -26,7 +24,7 @@ function patchers(file) {
     })(load(file), file);
     return out;
 }
-// object and message boxes only: a comment is prose, not an object name
+// - object and message boxes only: a comment is not an object name
 function boxes(file) {
     return patchers(file).flatMap(p => (p.patcher.boxes || []).map(b => b.box))
         .filter(b => b.maxclass !== "comment");
@@ -94,8 +92,7 @@ test("no gen~: the processing stays visible patching", () => {
     }));
 });
 
-// message boxes and prepend objects wired straight into a device's js
-// must name a function that js defines, or Max logs "no function"
+// - a message box or prepend wired into a js must name a function it defines, or Max logs "no function"
 test("every message a device sends straight into its js has a function there", () => {
     PATCHES.filter(f => f.startsWith("ss.")).forEach(f => {
         const p = load(f);
@@ -118,8 +115,7 @@ test("every message a device sends straight into its js has a function there", (
     });
 });
 
-// Pd objects that look plausible in a Max patch but do not exist there:
-// Max loads them as broken boxes (found once: a [spigot] in the pitch gate)
+// - Pd objects that do not exist in Max: they load as broken boxes (a [spigot] once in the pitch gate)
 test("no Pd-only objects", () => {
     const PD = new Set(["spigot", "moses", "osc~", "lop~", "hip~", "bp~", "vcf~", "tabread~", "tabread4~", "vline~", "metro~", "env~", "expr~"]);
     for (const f of PATCHES) for (const b of boxes(f)) {
@@ -164,7 +160,7 @@ test("patches read as hand-made: plain object ids, plain characters in comments,
     }));
 });
 
-// a named link to another patch must say where its other end is
+// - a named link to another patch must say where its other end is
 test("every s / r / buffer~ / fluid.dataset~ / fluid.kdtree~ named ss_* has an arrow label near it", () => {
     const LINK = /^(s|send|r|receive|buffer~|fluid\.dataset~|fluid\.kdtree~)\s+ss_/;
     const centre = r => [r[0] + r[2] / 2, r[1] + r[3] / 2];

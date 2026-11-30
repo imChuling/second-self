@@ -1,5 +1,5 @@
-// A whole take through the recall logic: prints when the ghost sings, by loop, bar and source strophe.
-// node tools/simulate_take.js [loops]
+// - A whole take through the recall logic: prints each return by loop, bar and source strophe.
+// - node tools/simulate_take.js [loops]
 const { load } = require("../test/load");
 const SR = 48000, BAR = 60000 / 65 * 4, LOOP = 4 * BAR;
 const r = load("ss_recall_logic.js");
@@ -11,16 +11,15 @@ r.loadbang(); r.set_samplerate(SR); r.set_beat_sync(0);
 r.clear(); r.__test.clearOut();
 const CH = { Am: [57, 60, 64], Dm: [62, 65, 69], G: [55, 59, 62], C: [48, 52, 55], E: [52, 56, 59] };
 const chroma = pcs => { const v = new Array(12).fill(0); pcs.forEach(p => v[p % 12] = 1); return v; };
-// events
 const ev = [];
 const NLOOPS = +process.argv[2] || 20;
 for (let k = 0; k < NLOOPS; k++) {
   [["Am", 0], ["Dm", 1], ["G", 2], ["C", 3], ["E", 3.5]].forEach(([n, b]) => ev.push({ t: k * LOOP + b * BAR, kind: "chord", n }));
 }
-// her melody: sections as loops; every bar one phrase of two segments
+// - her melody: strophes as loops; each bar one phrase of two segments
 const sections = [[1, 2], [4, 5], [7, 8, 9, 10], [12, 13, 14, 15]];
 const barPcs = [[9, 0, 4], [2, 5, 9], [7, 11, 2], [0, 4, 7]];
-// each bar: a moving figure, then a held note (A and B end their bars on different notes)
+// - each bar: a moving figure, then a held note (A and B end their bars on different notes)
 const HELD = { A1: [4, 5, 2, 4], A2: [0, 9, 11, 7], B1: [9, 2, 7, 0], B2: [4, 5, 7, 4] };
 const NAMES = "C C# D D# E F F# G G# A A# B".split(" ");
 const heldChroma = pc => { const v = new Array(12).fill(0.04); v[pc] = 1; v[(pc + 7) % 12] = 0.25; return v; };
@@ -39,7 +38,7 @@ sections.forEach((loops, s) => loops.forEach((L, u) => { for (let b = 0; b < 4; 
 }}));
 ev.push({ t: 44500, kind: "act", n: 2, a: 0.3 }, { t: 92000, kind: "act", n: 3, a: 0.6 }, { t: 166000, kind: "act", n: 4, a: 0.9 });
 ev.sort((x, y) => x.t - y.t);
-let aut = 0.1, ei = 0, nForm = 0, nJump = 0; const out = [];
+let aut = 0.1, ei = 0, nJump = 0; const out = [];
 let maxVoices = 0, maxAt = 0; const voiceSum = {}, voiceN = {};
 const STOP_AT = NLOOPS * LOOP;
 for (let t = 0; t < NLOOPS * LOOP; t += 20) {
@@ -72,7 +71,7 @@ for (let L = 0; L < NLOOPS; L++) {
   const g = out.filter(o => o.loop === L);
   console.log(`loop ${String(L).padStart(2)} | she: ${her(L).padEnd(8)} | act ${g[0] ? g[0].act : "-"} | ghost: ` + (g.length ? g.map(o => `b${o.bar}+${o.off}ms ${o.src}${o.source === "proactive" ? "*" : o.source === "words" ? "~" : o.source === "reverse" ? "<" : o.source === "layer" ? "+" : ""}`).filter((x, i) => g[i].source !== "inner" && g[i].source !== "shadow").join("; ") || "—" : "—"));
   const inn = g.filter(o => o.source === "inner"), sh = g.filter(o => o.source === "shadow").length;
-  if (inn.length || sh) console.log("        |" + " ".repeat(15) + "|       | " + (sh ? `shadow ×${sh}  ` : "") + (inn.length ? "inner: " + inn.map(o => `b${o.bar} ${NAMES[o.held]}`).join("  ") : ""));
+  if (inn.length || sh) console.log("        |" + " ".repeat(15) + "|       | " + (sh ? `shadow ×${sh}  ` : "") + (inn.length ? "inner: " + inn.map(o => `b${o.bar} ${o.held === undefined ? "-" : NAMES[o.held]}`).join("  ") : ""));
   const a4 = g.filter(o => o.act === 4 && o.source !== "inner" && o.source !== "shadow");
   if (a4.length && L < 16) console.log("        |" + " ".repeat(15) + "|       | lengths: " + a4.map(o => (o.dur / 1000).toFixed(1) + "s").join("  "));
 }

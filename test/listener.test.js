@@ -17,15 +17,13 @@ function fresh(gate) {
     l.__test.clearOut();
     return l;
 }
-// the head segment is finished when chroma (analysis_done) and the
-// transient split (hpss_done, from bufcompose~) have both answered
+// - a segment is finished when chroma (analysis_done) and the split (hpss_done) have both answered
 function done(l) { l.analysis_done(); l.hpss_done(); }
 function chroma(pcs) {
     const c = new Array(12).fill(0);
     pcs.forEach(pc => { c[pc] = 1; });
     return c;
 }
-// write `frames` identical chroma frames into _chroma_temp
 function fillChroma(l, frames) {
     const b = l.__test.resizeBuffer("_chroma_temp", 12, frames.length);
     frames.forEach((fr, f) => fr.forEach((v, c) => { b.data[c][f] = v; }));
@@ -37,14 +35,14 @@ function fillSine(l, start, length, amp, period) {
 
 test("onset: segments shorter than 400ms are ignored, prev_onset unchanged", () => {
     const l = fresh();
-    l.onset(P(0.3));                          // 300ms into the buffer
+    l.onset(P(0.3));
     assert.equal(l.__test.calls(1, "segment").length, 0);
     assert.equal(l.prev_onset, 0);
 });
 
 test("onset: emits segment + onset_notify + analysis trigger + OSC", () => {
     const l = fresh();
-    l.onset(P(3));                           // 3s
+    l.onset(P(3));
     const seg = l.__test.last(1, "segment").args;
     assert.deepEqual(seg, ["segment", "seg_1", 0, Math.round(P(3) * BUF_SAMPS), 0]);
     assert.deepEqual(l.__test.last(1, "onset_notify").args, ["onset_notify", 1]);
@@ -55,7 +53,7 @@ test("onset: emits segment + onset_notify + analysis trigger + OSC", () => {
 
 test("onset: a stretch longer than 4s is cut into pieces, nothing sung is dropped", () => {
     const l = fresh();
-    l.onset(P(3));                           // seg_1: 0 → 3s
+    l.onset(P(3));                           // seg_1: 0 -> 3s
     done(l);
     const start = Math.round(P(3) * BUF_SAMPS);
     fillSine(l, start, 10 * SR, 0.5, 100);   // 10s held note, no onset inside
@@ -73,8 +71,7 @@ test("onset: silent pieces of a long stretch are a pause, not segments", () => {
     const start = Math.round(P(3) * BUF_SAMPS);
     const b = l.__test.resizeBuffer("ss_corpus", 1, start + 27 * SR);
     for (let i = 0; i < 3 * SR; i++) b.data[0][start + i] = 0.5 * Math.sin(2 * Math.PI * i / 100);
-                                             // 3s of voice, then 24s of nothing
-    l.onset(P(30));                            // next onset 27s later
+    l.onset(P(30));                            // 3s of voice, then 24s of nothing
     const segs = l.__test.calls(1, "segment").map(o => o.args);
     assert.deepEqual(segs.map(a => a[1]), ["seg_1", "seg_2"]);
     assert.equal(segs[1][2], start);
@@ -150,7 +147,7 @@ test("stop: onsets ignored after stop", () => {
 test("analysis_done: mean chroma, entropy, flux, TIV matches recall's copy, addpoint", () => {
     const l = fresh();
     l.onset(P(3));
-    done(l);                       // seg_1 done (empty result, skipped)
+    done(l);                       // seg_1: empty result, skipped
     l.onset(P(6));                           // seg_2: start 132300, length 132300 (3s)
     const start = Math.round(P(3) * BUF_SAMPS), length = 3 * SR;
     fillSine(l, start, length, 0.5, 100);
@@ -176,7 +173,7 @@ test("analysis_done: mean chroma, entropy, flux, TIV matches recall's copy, addp
     assert.deepEqual(l.__test.last(2, "addpoint").args, ["addpoint", "seg_2", "_mean_temp"]);
     assert.equal(l.__test.last(3, "/ss/log/descriptors").args[1], "seg_2");
 
-    // the duplicated chroma_to_tiv in recall must agree with what listener stored
+    // - recall's copy of chroma_to_tiv must agree with what listener stored
     const r = load("ss_recall_logic.js");
     const expected = r.chroma_to_tiv(cmaj);
     const stored = l.__test.buffers._mean_temp.data[0];
@@ -204,8 +201,8 @@ test("analysis_done: empty chroma buffer is skipped without analysis output (the
 
 test("stop: the phrase since the last onset becomes a final segment", () => {
     const l = fresh();
-    l.onset(P(3));                           // seg_1: 0 → 3s
-    l.stop(P(6));                            // stopped at 6s: seg_2 = 3s → 6s
+    l.onset(P(3));                           // seg_1: 0 -> 3s
+    l.stop(P(6));                            // stopped at 6s: seg_2 = 3s -> 6s
     const seg = l.__test.last(1, "segment").args;
     assert.deepEqual(seg, ["segment", "seg_2", Math.round(P(3) * BUF_SAMPS), 3 * SR, 3000]);
     assert.ok(l.__test.last(0, "bang"), "final segment is analysed");
@@ -336,9 +333,9 @@ test("seg_ready: sent once both analyses are in, with p_ok 0 after a split timeo
     assert.deepEqual(Array.from(l.__test.last(1, "seg_ready").args), ["seg_ready", "seg_2", 0, 0]);
 });
 
-// ── phrase ends from the level gate ───────────────────────────
+// - phrase ends from the level gate
 
-// feed level messages: rms for `ms` milliseconds, record position advancing in real time
+// - level messages at `rms` for `ms` ms, record position advancing in real time
 function sing(l, rms, ms, t0) {
     for (let t = 0; t < ms; t += 20) l.level(rms, P((t0 + t) / 1000));
     return t0 + ms;
@@ -472,10 +469,10 @@ test("guards: the input level goes out ten times a second, and a phrase that nev
     assert.equal(l.__test.calls(1, "phrase_stop").length, 3, "a new phrase is watched again");
 });
 
-// ── which pieces are her voice ────────────────────────────────
+// - which pieces are her voice
 
-// a stretch of the recording at a level in dB under full scale (a sine: rms = amp / sqrt 2)
-// (writes into the buffer as it stands; resizing would clear what was written before)
+// - a sine at `db` dBFS rms (rms = amp / sqrt 2) from from_s to to_s
+// - writes into the buffer as it stands: resizing would clear what was written before
 function voiceAt(l, from_s, to_s, db) {
     let b = l.__test.buffers.ss_corpus;
     if (!b || b.frames < 60 * SR) b = l.__test.resizeBuffer("ss_corpus", 1, 60 * SR);
@@ -490,7 +487,7 @@ test("segment gate: her voice is kept, noise on its own is not counted", () => {
     voiceAt(l, 2, 4, -35);                      // she sings
     l.onset(P(2)); l.onset(P(4));            // 0-2 s: room only; 2-4 s: her
     l.onset(P(10));                          // 4-10 s: room again (cut in pieces, all quiet)
-    l.level(0.001, P(12));                   // time passes
+    l.level(0.001, P(12));
     assert.deepEqual(kept(l), [2], "only the sung piece");
     assert.equal(l.__test.last(3, "count").args[1], 1, "the counter says 1");
     assert.ok(l.__test.calls(3, "/ss/log/drop").length >= 1, "the noise is logged as dropped (the long silent stretch is skipped as a pause before that)");

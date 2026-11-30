@@ -13,7 +13,7 @@ function fresh(opts) {
     if (!(opts && opts.voice)) r.set_trigger("chord");  // most tests drive recalls with chords
     if (!(opts && opts.chance)) r.set_chance(0);        // choices by score stay the best one
     if (!(opts && opts.shorten)) r.set_shorten(0);      // act 4 returns stay whole
-    if (!(opts && opts.soft)) {                          // the timing tests were written for the hard cuts
+    if (!(opts && opts.soft)) {                          // the timing tests assume the hard cuts
         r.RELEASE_MS = 180; r.RELEASE_SHARE = 0.3; r.ATTACK_MS = 30; r.SHORT_TAIL_MS = 600;
     }
     if (!(opts && opts.current)) {                       // written for half-second phrases and the first sieve
@@ -89,21 +89,21 @@ test("midi_to_chroma: held notes → normalized pitch-class vector", () => {
 test("availability table: immediate/origin/recent/old × act/autonomy", () => {
     const r = fresh();
     addSeg(r, "o", 0);
-    // age 0 → immediate: act ≤ 2 only
+    // age 0 -> immediate: act <= 2 only
     r.act(1); assert.equal(r.is_available("o"), true);
     r.act(3); assert.equal(r.is_available("o"), false);
-    // age 6s, recorded at 0s → origin: act ≥ 2 only
+    // age 6s, recorded at 0s -> origin: act >= 2 only
     tick(r, 60, 0.1);
     r.act(1); assert.equal(r.is_available("o"), false);
     r.act(2); assert.equal(r.is_available("o"), true);
     assert.equal(r.classify(r.segments.o), "origin");
-    // segment recorded at 40s; at elapsed 50s its age is 10s → recent: always
+    // segment recorded at 40s; at elapsed 50s its age is 10s -> recent: always
     addSeg(r, "r", 40000);
     tick(r, 440, 0.1);                       // elapsed = 50s
     assert.equal(r.classify(r.segments.r), "recent");
     r.act(1); assert.equal(r.is_available("r"), true);
     r.act(4); assert.equal(r.is_available("r"), true);
-    // elapsed 110s → age 70s → old: autonomy > 0.4 only
+    // elapsed 110s -> age 70s -> old: autonomy > 0.4 only
     tick(r, 600, 0.3);
     assert.equal(r.classify(r.segments.r), "old");
     assert.equal(r.is_available("r"), false);
@@ -304,7 +304,7 @@ test("release: long phrases let go over 180ms, short ones over 30% of their leng
     r.__test.clearOut();
     r.__test.advance(3819);
     assert.equal(r.__test.calls(1, "gainL").length, 0);
-    r.__test.advance(1);                              // 4000 − 180
+    r.__test.advance(1);                              // 4000 - 180
     assert.deepEqual(Array.from(r.__test.last(1, "gainL").args).slice(1), [0, 180]);
     r.__test.advance(209);                            // the fade is not cut short
     assert.equal(r.__test.calls(1, "mute").length, 0);
@@ -454,7 +454,7 @@ test("a voice reused before its mute fires is not muted", () => {
     for (let i = 0; i < 9; i++) addSeg(r, "s" + i, i * 1000);
     for (let i = 0; i < 8; i++) r.trigger_playback("s" + i);   // all 8 voices
     r.__test.advance(360);                                       // all released, mutes pending
-    r.trigger_playback("s8");                                    // round robin → voice 1 again
+    r.trigger_playback("s8");                                    // round robin -> voice 1 again
     assert.equal(r.__test.last(1, "target").args[1], 1);
     r.__test.clearOut();
     r.__test.advance(200);                                       // the other 7 mute now
@@ -489,7 +489,7 @@ test("layering: one chord brings back 1, 2, then 3 compatible phrases as autonom
     assert.equal(run(0.7, 1).__test.calls(1, "jump").length, 1, "set_max_layers 1 turns it off");
 });
 
-// ── v4: per-act identities, space, resonance tuning ──────────────
+// - per-act identities, space, resonance tuning
 
 test("chroma sieve: passes the chord's pitch classes in every octave, nothing else, nothing below 70 Hz", () => {
     const r = fresh();
@@ -513,7 +513,7 @@ test("mirror_pan: the double stands opposite, never on top of the voice", () => 
     assert.ok(Math.abs(r.mirror_pan(0.5) - 0.1) < 1e-9);
 });
 
-// ── v4: 逐层离形, the ghost's own progression, placement, ablation ──
+// - the arc of leaving the form, the ghost's own progression, placement, ablation
 
 // Math is shared with the sandbox: replace random for a test, then restore
 function withRandom(values, fn) {
@@ -647,7 +647,7 @@ test("progression: when she rests the ghost walks on through her chords, at her 
     r.act(3);
     tick(r, 5, 0.65);
     const AM = [57, 60, 64], F = [53, 57, 60], C = [48, 52, 55], E = [52, 56, 59];
-    for (const ch of [AM, F, C, E]) { playChord(r, ch); tick(r, 30); }   // a chord every ~3s
+    for (const ch of [AM, F, C, E]) { playChord(r, ch); tick(r, 30); }   // a chord every 3 s
     assert.equal(r.prog_step_ms(), 3000);
     r.__test.clearOut();
     withRandom(0.99, () => tick(r, 130));        // 13s of rest, no rests skipped, no leaps
@@ -860,7 +860,7 @@ test("Act 4 line: a phrase that starts later than it was requested still holds t
     assert.ok(r.next_proactive_ms >= r.elapsed_ms + 3000 - r.LINE_OVERLAP_MS, "pushed back to the end of the line");
 });
 
-// ── the ghost answers her voice ───────────────────────────────
+// - the ghost answers her voice
 
 // a segment closed by ss.listener, analysed; phrase = it ends a sung phrase
 function sung(r, id, ts_ms, pcs, phrase) {
@@ -1008,7 +1008,7 @@ test("phrase_end for a segment already ready: the ghost answers it", () => {
     r.phrase_end("nope");
 });
 
-// ── aligned recall ────────────────────────────────────────────
+// - aligned recall
 
 // a take with a controllable wall clock; t is ms since the take began
 function aligned(actN, aut, form) {
@@ -1118,7 +1118,7 @@ test("aligned recall is off without a chord clip, in ablation, and with set_alig
     assert.equal(r.aligned_mode(), false);
 });
 
-// ── the song's form ───────────────────────────────────────────
+// - the song's form
 
 // one loop = Am Dm G C (E left out: four chords are enough to count loops), 1 s per chord
 const GM = [55, 59, 62], CM = [48, 52, 55];
@@ -1146,8 +1146,8 @@ test("form: a first chord that arrives just before the take is cleared still ope
     const c = { now: 9000 };
     r.wall_ms = () => c.now;
     r.clear();
-    c.now = 20000; playChord(r, AM);                         // play: the clip's first chord…
-    c.now = 20040; r.clear();                                // …and the take begins 40 ms later
+    c.now = 20000; playChord(r, AM);                         // play: the clip's first chord...
+    c.now = 20040; r.clear();                                // ...and the take begins 40 ms later
     c.now = 21000; playChord(r, DM);
     c.now = 24000; playChord(r, AM);
     assert.equal(r.form_now() === r.form_at(1), true, "the second Am is loop 1");
@@ -1394,7 +1394,7 @@ test("rests are not recorded: recall says so to the listener, and reopens one be
     assert.equal(t.r.__test.calls(3, "rest").length, n, "sent only when it changes");
 });
 
-// ── a part of its own ─────────────────────────────────────────
+// - a part of its own
 
 test("harmony_shift: of the role's intervals, the one that puts the phrase on the chord", () => {
     const r = fresh({ voice: true });
@@ -1514,7 +1514,7 @@ test("the ending since the fourth take: every part at her pitch, the pure tones 
     assert.equal(t.r.__test.last(2, "/ss/log/close").args[1], "v", "C under C major, though not a clear note");
 });
 
-// ── subtractive harmonization ─────────────────────────────────
+// - subtractive harmonization
 
 test("subtractive: the sieve deepens with conflict, monotonic; act 1 untouched; act 3 keeps its floor", () => {
     const r = fresh();
@@ -1582,7 +1582,7 @@ test("subtractive is off in ablation, and config logs its amount", () => {
     assert.equal(r.__test.last(2, "/ss/log/config").args[9], 0.5);
 });
 
-// ── the shadow: the nearest self ──────────────────────────────
+// - the shadow: the nearest self
 
 test("shadow: in act 2 one voice sings what she is singing now, below her (pitchshift~, not copied); it lets go when she stops", () => {
     assert.equal(fresh().SHADOW, 1, "on by default");
@@ -1686,7 +1686,7 @@ test("shadow: a new phrase replaces the shadow of the last one; it never counts 
     assert.equal(r.segments.now, undefined);
 });
 
-// ── bound to the music ────────────────────────────────────────
+// - bound to the music
 
 test("the music stops, the ghost stops: voices are faded and nothing new starts, also not the older free paths", () => {
     const t = formTake(4, 0.9, ["A1a", "A1b", "A2a"], 12);
@@ -1722,7 +1722,7 @@ test("the transport stops: no beat for 2.5 beats hushes the ghost before the cho
     assert.equal(r.music_stopped(), false, "a new take starts clean");
 });
 
-// ── space ─────────────────────────────────────────────────────
+// - space
 
 test("space: the further a self is from her in the song, the further it stands in the room", () => {
     const sh = formTake(2, 0.3, ["A1a"], 4).r.spatial_place("shadow", 0, 0);
@@ -1789,7 +1789,7 @@ test("space: tonal distance is spatial distance — a phrase off the chord stand
     assert.ok(off.mirror > fits.mirror, "wider");
 });
 
-// ── material and density ──────────────────────────────────────
+// - material and density
 
 test("material: in the rest after a strophe its last line returns backwards, in its own window of the loop", () => {
     const t = formTake(2, 0.3, ["A1a", "A1b"], 3);           // the rest after the first strophe
@@ -1834,7 +1834,7 @@ test("density: with set_wall 1 act 3 is two lines at once, from different units,
     }
 });
 
-// ── the inner voice ───────────────────────────────────────────
+// - the inner voice
 
 // a held note: one pitch class, a second long
 function note(r, id, ts_ms, pc) {
@@ -1911,17 +1911,17 @@ test("inner voice: in acts 3 and 4, only with the music, off at fx depth 0, in a
     }
 });
 
-// ── chance held on a lead; movement within a phrase ──
+// - chance held on a lead; movement within a phrase
 
 test("chance: the second best interval stands in only when it fits nearly as well, more often the further the ghost is", () => {
     const r = fresh({ voice: true, chance: true });
     playChord(r, AM);
     r.segment("e", 0, HALF_SEC, 0); r.seg_chroma.apply(null, ["e"].concat(chroma([4])));
-    // E alone: −4 lands on C, −3 on C sharp. Chance never buys the clash
+    // E alone: -4 lands on C, -3 on C sharp. Chance never buys the clash
     withRandom(0, () => assert.equal(r.harmony_shift("e", "below"), -4));
     // two notes: no interval puts both on the chord, and two of them fit nearly as well
     r.segment("x", 0, HALF_SEC, 0);
-    const c = chroma([]); c[0] = 1; c[4] = 0.9;              // C and E: −3 → A, C♯ · −4 → A♭, C · −5 → G, B
+    const c = chroma([]); c[0] = 1; c[4] = 0.9;              // C and E: -3 -> A, C#; -4 -> Ab, C; -5 -> G, B
     r.seg_chroma.apply(null, ["x"].concat(c));
     const best = withRandom(0.99, () => r.harmony_shift("x", "below"));
     const other = withRandom(0, () => r.harmony_shift("x", "below"));
@@ -2022,7 +2022,7 @@ test("time: in act 4 the lead keeps less of each phrase every pass, down to one 
     assert.equal(t.r.shortened(span()), null);
 });
 
-// ── guards: its own sound coming back through the microphone ──
+// - guards: its own sound coming back through the microphone
 
 test("leak: not measured, the sing-along voice has its own level; from loop gain 0.25 it is turned down, from 0.5 it is off", () => {
     const r = fresh({ voice: true });
@@ -2104,7 +2104,7 @@ test("runaway: input far above her loudest of act 1 while the ghost sounds fades
     assert.equal(r.shadow_blocked, false, "a new take starts clean");
 });
 
-// ── on stage: the status line and the mute ──
+// - on stage: the status line and the mute
 
 test("status: the first thing missing, in the order it has to be fixed, then ready, then running; sent only when it changes", () => {
     const r = fresh({ voice: true });
