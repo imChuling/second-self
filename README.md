@@ -148,7 +148,7 @@ MIDI ──► [ss.recall]   chord → chroma → TIV → kdtree k=5 → conflic
                        acts 3–4: when she stops playing, the ghost continues her chord progression
                        with a chord clip: a phrase returns over the chord it was sung on, at the same offset
                        voice: thinned a little more each act (consonants, then off-chord partials, then tones)
-                       the less a phrase fits the chord, the more of it is sieved away and the further off it stands
+                       a phrase in place cannot clash with the chord; each voice stands where its role puts it
 All devices ──► OSC 127.0.0.1:9000 ──► tools/osc_logger.py
 ```
 
