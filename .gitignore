@@ -32,3 +32,6 @@ logs/*.csv
 m4l/*.mp3
 m4l/*.asd
 data/*.mid
+
+# Panel and patch captures stay local
+docs/panels/
