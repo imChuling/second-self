@@ -282,7 +282,7 @@ function status_now() {
     if (last_in_wall < 0 || w - last_in_wall > STATUS_STALE_MS) return "no input: load ss.listener on the vocal track";
     if (quiet_n >= QUIET_REPORTS) return "silent input: vocal track Monitor In?";
     if (last_aut_wall < 0 || w - last_aut_wall > STATUS_STALE_MS) return "no clock: load ss.autonomy after ss.listener";
-    if (!(HARM_LATENCY_MS > 0)) return "waiting for the audio engine";
+    if (!harm_reported) return "waiting for the audio engine";
     var playing = last_beat_wall >= 0 && w - last_beat_wall <= Math.max(STATUS_STALE_MS, 2.5 * beat_iv_ms);
     if (!playing) return "ready: press play";
     if (!midi_fresh()) return "no chords: start the chord clip on this track";
@@ -590,8 +590,9 @@ var ALIGN_SHIFT_MS = 0;        // set_align_shift: trims every return by ear (+ 
 //          she sings a line for the first time, the old line goes under it
 //   Act 4  half a strophe away — while she is in the first half it is already
 //          in the second, and back at the beginning when she gets there
-//   after the last strophe it sings the strophe through on its own, unit by
-//   unit, from the earliest takes (物化)
+//   after the last strophe it sings on its own for ENDING_LOOPS loops, any
+//   unit in an order of its own, from the earliest takes (物化); on the
+//   last bar of them it holds one note of hers and lets it die away
 // All units lie over the same chords, so every one of these stays aligned.
 // In the rests between strophes: act 2 is silent, act 3 lets the last line
 // ring once more, act 4 begins the next strophe before she does.
@@ -685,7 +686,7 @@ var SPACE = 1;
 var canon_side = 1;
 var DEPTH_GAIN = 0.2;          // at depth 1 the direct voice is this much quieter
 var DEPTH_SEND = 0.3;          // and this much more of it goes to the room
-var SEND_CAP   = 0.45;
+var SEND_CAP   = 0.6;
 var TONAL_OUT   = 0.5;         // at full conflict a phrase stands half as far out again
 var TONAL_DEPTH = 0.3;
 var TONAL_WIDTH = 0.3;
@@ -706,16 +707,17 @@ function spatial_place(role, layer, age_loops) {
     if (role === "words")  return { pan: 0.5 - SIDE * 0.3, depth: 0.3, width: 0 };
     if (role === "inner")  return { pan: 0.5 - SIDE * 0.12, depth: 0.4, width: 0.6 };
     if (role === "thick") {
-        if (f.after !== undefined && f.after >= form_units - 1)
+        if (f.after !== undefined && f.after >= ENDING_LOOPS - 1)
             return { pan: 0.5 + [0, 0.06, -0.06][layer % 3], depth: 0.15, width: 0.2 };
         return { pan: [0.5, 0.86, 0.14][layer % 3], depth: 0.55 + age, width: 0.5 };
     }
-    if (current_act <= 2) return { pan: 0.5 - SIDE * 0.28, depth: 0.3 + age, width: 0.25 };
+    if (current_act <= 2) return SHADOW_UNISON ? { pan: 0.5 - SIDE * 0.46, depth: 0.95 + age, width: 0.8 }  // the far side of the room
+                                               : { pan: 0.5 - SIDE * 0.28, depth: 0.3 + age, width: 0.25 };
     if (current_act === 3) {
         canon_side = -canon_side;
-        return { pan: 0.5 + canon_side * 0.36, depth: 0.45 + age, width: 0.4 };
+        return { pan: 0.5 + canon_side * 0.36, depth: 0.45 + age, width: 0.6 };
     }
-    return { pan: 0.5 + SIDE * 0.42, depth: 0.75 + age, width: 0.3 };
+    return { pan: 0.5 + SIDE * 0.42, depth: 0.75 + age, width: 0.5 };
 }
 
 // ── Chance, held on a lead ────────────────────────────────────
@@ -764,9 +766,9 @@ var MOTION = 1;
 var MOVE_MIN_MS = 600;
 var APPROACH_FROM = 0.45;      // of its gain, at the start
 var APPROACH_PAN  = 0.6;       // of the way to the middle
-var CROSS_PAN     = 0.14;
-var RECEDE_PAN    = 0.06;
-var RECEDE_GAIN   = 0.7;
+var CROSS_PAN     = 0.25;
+var RECEDE_PAN    = 0.12;
+var RECEDE_GAIN   = 0.6;
 
 function set_motion(v) {
     if (typeof v !== "number") return;
@@ -799,11 +801,21 @@ function movement(kind, pan) {
 // From act 3 the shadow is gone: the ghost has left her side.
 // What it will sing is not analysed yet, so the interval is chosen from
 // what she sang over this chord before (the melody is strophic).
+// The shadow goes through pitchshift~ (p harm), which works on the voice as
+// it plays: groove~, which keeps the formants of the returning phrases,
+// needs a private copy and cannot read the buffer record~ is writing (it
+// stalls Max). So the shadow keeps the shifter's timbre and its 85 ms.
 
 var SHADOW = 1;
+var SHADOW_UNISON = 1;          // 2026-11-30: thirds under her sounded strange; at her pitch, tight to her voice
 var SHADOW_GAIN = 1.0;
 var SHADOW_MAX_MS = 8000;       // a phrase held open longer than this is not a phrase (see the guards)
 var shadow_harm = 0;
+
+function set_shadow_unison(v) {
+    SHADOW_UNISON = v > 0 ? 1 : 0;
+    post("ss.recall: the shadow sings " + (SHADOW_UNISON ? "at her pitch" : "under her") + "\n");
+}
 
 function set_shadow(v) {
     SHADOW = v > 0 ? 1 : 0;
@@ -848,6 +860,74 @@ function shadow_interval() {
     return second !== null && second_fit >= best_fit - STRAY_FIT && stray() ? second : best;
 }
 
+// ── The shadow follows her notes ──────────────────────────────
+// A shifter at a fixed interval moves in parallel with her: a third under
+// her, all the time, pulled her off pitch (her words, 2026-11-30). The
+// listener tracks her pitch (fluid.pitch~) and sends `her_note <midi>` when a
+// note has settled; at each one the shadow takes a chord tone under her
+// (the harmony in force): a fourth to a sixth below preferred, a third only
+// when nothing else fits, and the tone nearest the one it held before, so
+// the shadow moves as a line of its own rather than a copy a third down.
+// The change waits SHADOW_NOTE_DELAY_MS: the shadow sounds about 125 ms
+// after her (pre-roll and shifter), the note arrives about 60 ms after she
+// sang it, so the new interval lands on the shadow's own new note.
+
+var FOLLOW = 1;
+var SHADOW_NOTE_DELAY_MS = 60;
+var FOLLOW_MIN = 3, FOLLOW_MAX = 9;   // semitones under her
+var THIRD_COST = 1.5;                 // a third under her costs this much more
+var shadow_pitch = -1;                // the midi note the shadow sang last
+var note_task = null;
+
+function set_follow(v) {
+    FOLLOW = v > 0 ? 1 : 0;
+    post("ss.recall: the shadow " + (FOLLOW ? "follows her notes" : "keeps one interval") + "\n");
+}
+
+// the interval (negative semitones) under her note `midi`, or 0 if no chord tone fits
+function follow_interval(midi, pcs, prev) {
+    if (!pcs || !pcs.length) return 0;
+    var best = 0, best_cost = 1e9;
+    for (var d = FOLLOW_MIN; d <= FOLLOW_MAX; d++) {
+        var t = midi - d;
+        if (pcs.indexOf(((t % 12) + 12) % 12) < 0) continue;
+        var cost = (d <= 4 ? THIRD_COST : 0) + (prev >= 0 ? 0.25 * Math.abs(t - prev) : 0);
+        if (cost < best_cost) { best_cost = cost; best = -d; }
+    }
+    return best;
+}
+
+function her_note(midi) {
+    if (typeof midi !== "number" || !FOLLOW || SHADOW_UNISON || !shadow_sounding()) return;
+    midi = Math.round(midi);
+    var pc = ((midi % 12) + 12) % 12;
+    var scale = false;
+    for (var q in loop_pcs) if (loop_pcs.hasOwnProperty(q)) { scale = true; break; }
+    if (scale && !loop_pcs[pc]) return;               // a slide or vibrato outside the loop's scale: not a note
+    var cur = (((midi + shadow_harm) % 12) + 12) % 12;
+    if (shadow_harm <= -FOLLOW_MIN && shadow_harm >= -FOLLOW_MAX && current_pcs && current_pcs.indexOf(cur) >= 0) {
+        shadow_pitch = midi + shadow_harm;            // the interval it holds still lands on the chord: keep it
+        return;
+    }
+    var h = follow_interval(midi, current_pcs, shadow_pitch);
+    if (h === 0) return;                              // a passing note: the shadow holds its interval
+    shadow_pitch = midi + h;
+    if (h === shadow_harm) return;
+    if (note_task !== null) note_task.cancel();
+    note_task = new Task(function() {
+        note_task = null;
+        if (!shadow_sounding()) return;
+        shadow_harm = h;
+        for (var v = 0; v < MAX_VOICES; v++) {
+            if (!voice_shadow[v] || !voice_active[v]) continue;
+            outlet(1, "target", v + 1);
+            outlet(1, "harm", h);
+        }
+        outlet(2, "/ss/log/shadow", midi, h);
+    });
+    note_task.schedule(SHADOW_NOTE_DELAY_MS);
+}
+
 // ss.listener: she has begun a phrase at this sample of the recording
 function phrase_begin(start) {
     if (typeof start !== "number" || start < 0) return;
@@ -856,11 +936,12 @@ function phrase_begin(start) {
     phrase_stop();
     var sc = shadow_scale();
     if (sc <= 0) return;                          // too much of it would come back through the microphone
-    shadow_harm = shadow_interval();
+    shadow_harm = SHADOW_UNISON ? 0 : shadow_interval();
+    shadow_pitch = -1;
     var seg = { start: start, length: Math.round(sr * SHADOW_MAX_MS / 1000), timestamp_ms: (start / sr) * 1000 };
     play_now("now", 0, "shadow", "h", 1,
              { layer: 0, n: 1, pcs: current_pcs || [], gain: SHADOW_GAIN * GHOST_GAIN * sc,
-               harm: shadow_harm, late: HARM_LATENCY_MS, seg: seg, shadow: true,
+               harm: shadow_harm, late: shadow_harm !== 0 ? HARM_LATENCY_MS : 0, seg: seg, shadow: true,
                space: spatial_place("shadow", 0, 0) });
 }
 
@@ -908,8 +989,8 @@ function set_words(v) {
 
 var INNER = 1;
 var INNER_GAIN = 0.6;
-var NOTE_PURITY = 0.4;
-var NOTE_MIN_MS = 600;
+var NOTE_PURITY = 0.3;
+var NOTE_MIN_MS = 1000;
 var INNER_ATTACK_MS = 150;
 var INNER_SKIP = 0.2;          // of the segment, at its start
 var inner_last_pc = -1;
@@ -996,14 +1077,14 @@ var inner_task = null;
 // that lasts takes two, the second from the middle of the chord: the line
 // moves in half bars and does not leave a hole after each note.
 function inner_note(pcs, key, room_ms) {
-    if (!INNER || current_act !== 3 || music_stopped()) return 0;
+    if (!INNER || current_act < 3 || music_stopped()) return 0;
     if (chord_onsets.length === 0 || chord_onsets[chord_onsets.length - 1].key !== key) return 0;   // the chord has moved on
     var pick = inner_choice(pcs);
     if (!pick) return 0;
     var src = segments[pick.id];
     var skip = Math.round(src.length * INNER_SKIP);
     var len = Math.min(src.length - skip, Math.round(sr * room_ms / 1000));
-    if ((len / sr) * 1000 < 400) return 0;
+    if ((len / sr) * 1000 < 800) return 0;
     inner_last_pc = pick.pc;
     inner_used[pick.id] = take_ms();
     var note = { start: src.start + skip, length: len, timestamp_ms: src.timestamp_ms, p_ok: src.p_ok };
@@ -1017,7 +1098,7 @@ function inner_note(pcs, key, room_ms) {
 function inner_voice(pcs) {
     for (var i = 0; i < pcs.length; i++) loop_pcs[pcs[i]] = true;
     if (inner_task !== null) { inner_task.cancel(); inner_task = null; }
-    if (!INNER || current_act !== 3 || !clip_take() || music_stopped() || FX_DEPTH <= 0) return;
+    if (!INNER || current_act < 3 || !clip_take() || music_stopped() || FX_DEPTH <= 0) return;
     if (FORM_ON && form_now().unit < 0) return;              // strophes only: the rests have their own material
     var key = pcs_key(pcs);
     var hold = Math.max(800, Math.min(4000, chord_length_ms(key))) - 150;
@@ -1029,6 +1110,138 @@ function inner_voice(pcs) {
     }
 }
 
+// ── The ending: free, then one note ──────────────────────────
+// After the last strophe the ghost sings on its own for ENDING_LOOPS loops
+// (8 bars): any unit of the melody, in an order it draws once per loop, so
+// no two endings run alike; its last loop comes back to one pitch and to
+// the middle. On the downbeat after that it holds one note of hers — the
+// root of that chord if she ever held it, else its fifth or third — and
+// lets it die away over most of its length. Then it is silent. The note
+// rings out when she stops the transport; the mute still fades it.
+
+var ENDING_LOOPS = 2;
+var ENDING_PARTS = 0;          // set_ending_parts 1: three parts above and below, as first designed
+var ENDING_GHOST = 0.5;        // the pure tones at most half: half of her voice stays (tones tracked wrong sounded atonal)
+
+function set_ending_parts(v) { ENDING_PARTS = v > 0 ? 1 : 0; }
+var CLOSE_GAIN = 0.7;
+var CLOSE_FADE = 0.75;         // of the note, fading
+var ending_order = {};         // loop after the form → the units in its order
+var closed = false;
+var voice_closing = [];
+
+function set_ending_loops(n) {
+    if (!(n >= 0)) return;
+    ENDING_LOOPS = Math.round(Math.min(8, n));
+    post("ss.recall: ending " + ENDING_LOOPS + " loops, then the closing note\n");
+}
+
+function ending_units(after) {
+    if (!ending_order[after]) {
+        var u = [];
+        for (var i = 0; i < form_units; i++) u.push(i);
+        for (var j = u.length - 1; j > 0; j--) {
+            var k = Math.floor(Math.random() * (j + 1)), x = u[j];
+            u[j] = u[k]; u[k] = x;
+        }
+        ending_order[after] = u;
+    }
+    return ending_order[after];
+}
+
+// which held note of hers ends the piece over this chord
+function closing_choice(pcs) {
+    var t = chord_tones(pcs);
+    if (!t) return null;
+    var pref = [[t.root, 0], [t.fifth, 0.6], [t.third, 0.9]];
+    var pool = get_available_ids(), now = take_ms();
+    var best = null, best_cost = 1e9;
+    for (var i = 0; i < pool.length; i++) {
+        var id = pool[i], n = held_note(id);
+        if (!n || segments[id].busy_until > now) continue;
+        var role = -1;
+        for (var j = 0; j < pref.length; j++) if (pref[j][0] === n.pc) { role = pref[j][1]; break; }
+        if (role < 0) continue;
+        var cost = role - n.purity;
+        if (cost < best_cost) { best_cost = cost; best = { id: id, pc: n.pc }; }
+    }
+    if (best !== null) return best;
+    // no held note clear enough: the longest phrase of hers whose strongest
+    // pitch class is a tone of the chord (2026-11-30: none was found at the end of the take)
+    var best_len = 0;
+    for (i = 0; i < pool.length; i++) {
+        var sid = pool[i], c = seg_chromas[sid], sg = segments[sid];
+        if (!c || !sg || !sg.ready || sg.busy_until > now || (sg.length / sr) * 1000 < NOTE_MIN_MS) continue;
+        var top = 0;
+        for (var k = 1; k < 12; k++) if (c[k] > c[top]) top = k;
+        if ([t.root, t.fifth, t.third].indexOf(top) < 0) continue;
+        if (sg.length > best_len) { best_len = sg.length; best = { id: sid, pc: top }; }
+    }
+    return best;
+}
+
+// the chord now sounding is the n-th of its loop (0-based), of how many
+function chord_in_loop() {
+    var n = 0, prev = 0;
+    for (var i = 0; i < chord_onsets.length; i++) {
+        if (chord_onsets[i].loop === loop_index) n++;
+        else if (chord_onsets[i].loop === loop_index - 1) prev++;
+    }
+    return { idx: n - 1, of: prev > 0 ? prev : LOOP_BARS };
+}
+
+// the last bar of the ending (bar 72 of the song): only the closing note
+// begins there; bar 73 is left for what is still dying away. By time, not
+// by chord count: the loop's last bar may hold two chords (C, then E7/B).
+function ending_last_bar() {
+    if (!FORM_ON) return false;
+    var f = form_now();
+    if (f.after === undefined) return false;
+    if (f.after >= ENDING_LOOPS) return true;
+    if (f.after !== ENDING_LOOPS - 1) return false;
+    var ends = ending_ends_ms(), lm = loop_ms_est();
+    if (ends < 0 || lm <= 0) {                               // no clock yet: the loop's last chord
+        var c = chord_in_loop();
+        return c.idx >= c.of - 1;
+    }
+    return ends - take_ms() <= lm / LOOP_BARS + 50;
+}
+
+function loop_ms_est() {
+    var t0 = loop_start_t(loop_index), tp = loop_start_t(loop_index - 1);
+    if (tp >= 0 && t0 > tp) return t0 - tp;
+    return beat_iv_ms > 0 ? beat_iv_ms * 4 * LOOP_BARS : -1;
+}
+
+// when the ending's last loop is over (ms on the take clock), or -1 if not known
+function ending_ends_ms() {
+    var f = form_now();
+    if (!FORM_ON || f.after === undefined || f.after >= ENDING_LOOPS) return -1;
+    var t0 = loop_start_t(loop_index), loop_ms = loop_ms_est();
+    if (t0 < 0 || loop_ms <= 0) return -1;
+    return t0 + loop_ms * (ENDING_LOOPS - f.after);
+}
+
+function closing_note(pcs) {
+    if (closed || !FORM_ON || !clip_take() || music_stopped() || FX_DEPTH <= 0 || MUTED) return;
+    if (!ending_last_bar()) return;
+    closed = true;
+    var pick = closing_choice(pcs);
+    if (!pick) { outlet(2, "/ss/log/close", "none", -1, 0); return; }
+    var src = segments[pick.id];
+    var skip = Math.round(src.length * INNER_SKIP);
+    var len = Math.min(src.length - skip, Math.round(sr * 8));
+    var room = ending_ends_ms();                             // one bar, and bar 73 for it to die away in
+    if (room > 0) len = Math.min(len, Math.round(sr * 2 * (room - take_ms()) / 1000));
+    var len_ms = (len / sr) * 1000;
+    var note = { start: src.start + skip, length: len, timestamp_ms: src.timestamp_ms, p_ok: src.p_ok };
+    var hn = held_note(pick.id);
+    outlet(2, "/ss/log/close", pick.id, pick.pc, hn ? hn.purity : 0);
+    play_now(pick.id, 0, "close", "h", 1,
+             { layer: 0, n: 1, pcs: pcs, gain: CLOSE_GAIN * GHOST_GAIN, harm: 0, seg: note, attack: INNER_ATTACK_MS,
+               release: CLOSE_FADE * len_ms, space: { pan: 0.5, depth: 0.15, width: 0.2 } });
+}
+
 // ── Material: the last line, backwards ───────────────────────
 // In the rests of acts 2 and 3 the strophe she has just sung comes back
 // reversed: each phrase in its own window of the loop, played from its end
@@ -1037,6 +1250,12 @@ function inner_voice(pcs) {
 // sound the ghost makes in the piece is her memory running backwards.
 
 var REVERSE = 1;
+var REST_BACKWARDS = 0;        // set_rest_backwards 1: the line runs backwards, as first designed
+
+function set_rest_backwards(v) {
+    REST_BACKWARDS = v > 0 ? 1 : 0;
+    post("ss.recall: the rest's line runs " + (REST_BACKWARDS ? "backwards" : "forwards") + "\n");
+}
 
 function set_reverse(v) {
     REVERSE = v > 0 ? 1 : 0;
@@ -1071,8 +1290,8 @@ function words_rest(f) {
 // null = any (form off), [] = it stays silent here
 function ghost_units(f) {
     if (!FORM_ON) return null;
-    // after the last strophe: once through the strophe, then it is silent
-    if (f.after !== undefined) return f.after < form_units ? [f.after] : [];
+    // after the last strophe: free for ENDING_LOOPS loops, then only the closing note
+    if (f.after !== undefined) return f.after < ENDING_LOOPS ? ending_units(f.after) : [];
     if (f.unit < 0) {
         if (words_rest(f) || reverse_rest(f)) return [f.prev];
         if (current_act === 3 && f.prev >= 0) return [f.prev];
@@ -1117,7 +1336,9 @@ function music_stopped() {
     return beat_iv_ms > 0 && wall_ms() - last_beat_wall > 2.5 * beat_iv_ms;
 }
 
-function hush() {
+// keep_close: the music has stopped, which is how the piece ends — the
+// closing note rings out. The mute and the runaway guard fade it too.
+function hush(keep_close) {
     owed = 0;
     if (inner_task !== null) { inner_task.cancel(); inner_task = null; }
     for (var i = 0; i < aligned_tasks.length; i++) aligned_tasks[i].cancel();
@@ -1125,6 +1346,7 @@ function hush() {
     pending = [];
     for (var v = 0; v < MAX_VOICES; v++) {
         if (!voice_active[v]) continue;
+        if (keep_close && voice_closing[v]) continue;
         if (voice_tasks[v] !== null) voice_tasks[v].cancel();
         voice_shadow[v] = false;
         make_releaser(v, HUSH_FADE_MS)();
@@ -1133,9 +1355,53 @@ function hush() {
 
 function music_tick() {
     var stopped = music_stopped();
-    if (stopped && !hushed) hush();
+    if (stopped && !hushed) { hush(true); rest_gate(); }
     hushed = stopped;
     return stopped;
+}
+
+// ── Rests are not remembered ──────────────────────────────────
+// What she sings in the introduction, in the rests between strophes and
+// after the last strophe is not recorded as material: ss.listener is told
+// `rest 1` / `rest 0` (outlet 3 -> p form -> s ss_form). A rest closes one
+// beat before the strophe it leads into, so a pickup note is still kept.
+// Only with the chord clip and the form (otherwise there is no "rest").
+// The ghost itself goes on singing in the rests.
+
+var REST_GATE = 1;
+var rest_sent = -1;
+var rest_task = null;
+
+function set_rest_gate(v) {
+    REST_GATE = v > 0 ? 1 : 0;
+    rest_gate();
+    post("ss.recall: rests " + (REST_GATE ? "not recorded" : "recorded") + "\n");
+}
+
+function send_rest(v) {
+    if (v === rest_sent) return;
+    rest_sent = v;
+    outlet(3, "rest", v);
+}
+
+function loop_start_t(loop) {
+    for (var i = 0; i < chord_onsets.length; i++) if (chord_onsets[i].loop === loop) return chord_onsets[i].t;
+    return -1;
+}
+
+// at every chord: is this a rest, and when does the strophe after it begin
+function rest_gate() {
+    if (rest_task !== null) { rest_task.cancel(); rest_task = null; }
+    if (!REST_GATE || !FORM_ON || !ALIGN || TRIGGER !== "voice" || ablation_mode !== "off" ||
+        chord_onsets.length === 0 || music_stopped()) { send_rest(0); return; }
+    if (form_now().unit >= 0) { send_rest(0); return; }
+    var t0 = loop_start_t(loop_index);
+    if (form_at(loop_index + 1).unit < 0 || !(beat_iv_ms > 0) || t0 < 0) { send_rest(1); return; }
+    var due = t0 + (LOOP_BARS * 4 - 1) * beat_iv_ms - take_ms();   // one beat before the strophe
+    if (due <= 0) { send_rest(0); return; }
+    send_rest(1);
+    rest_task = new Task(function() { rest_task = null; send_rest(0); });
+    rest_task.schedule(due);
 }
 
 function aligned_mode() {
@@ -1156,11 +1422,14 @@ function reset_aligned() {
     loop_index = 0;
     act4_loop = -1;
     if (opening !== null) chord_onsets.push({ t: 0, key: opening, loop: 0 });
+    rest_gate();
     owed = 0;
     inner_last_pc = -1;
     if (inner_task !== null) { inner_task.cancel(); inner_task = null; }
     inner_used = {};
     loop_pcs = {};
+    ending_order = {};
+    closed = false;
     hushed = false;
     last_beat_wall = -1;
     beat_iv_ms = 0;
@@ -1212,6 +1481,7 @@ function aligned_tick() {
     var since = now - cur.t;
     var want = ghost_units(form_at(cur.loop));
     if (want && want.length === 0) { owed = 0; return; }     // a rest it keeps
+    if (closed || ending_last_bar()) { owed = 0; return; }   // bar 72: only the closing note
     var pool = filter_recent(get_available_ids());
     // every phrase of hers whose place still lies ahead under this chord, in a
     // unit the act lets it draw from (ghost_units, nearest preference first);
@@ -1226,6 +1496,7 @@ function aligned_tick() {
             if (!sc || !seg || !seg.ready || seg.due || sc.key !== cur.key) continue;
             if (seg.busy_until > now) continue;                  // sounding inside a phrase that has returned
             if (words && !seg.p_ok) continue;                    // its percussive part was never written
+            if (!words && phrase_span(pool[k]).length < MIN_RETURN_MS * sr / 1000) continue;   // too short: a chop
             var off = sc.off + ALIGN_SHIFT_MS;
             if (off < since - 20) continue;
             var rank = want ? want.indexOf(sc.unit) : 0;
@@ -1282,6 +1553,7 @@ function which_self(id) {
 // one voice plays the span and every later note keeps its own place.
 var PHRASE_MAX_MS = 8000;
 var PHRASE_JOIN_MS = 60;
+var MIN_RETURN_MS = 1200;      // shorter returns read as chops (her words, 2026-11-30): left out
 
 function phrase_span(id) {
     var seg = segments[id];
@@ -1316,9 +1588,9 @@ function phrase_span(id) {
 var SHORTEN = 1;
 var SHORT_KEEP = [1, 0.6, 0.35, 0];     // by loop pass since its first return in act 4; 0 = one note
 var SHORT_NOTE = 0.25;                  // of a one-segment phrase, when it is down to a note
-var SHORT_MIN_MS = 500;
+var SHORT_MIN_MS = 1200;
 var SHORT_SNAP = 0.12;                  // of the phrase: a note ending this near the cut takes it
-var SHORT_TAIL_MS = 600;
+var SHORT_TAIL_MS = 900;
 var act4_loop = -1;
 
 function set_shorten(v) {
@@ -1359,6 +1631,16 @@ function launch_aligned(id, delay_ms, source, thick, words) {
     var whole_end = take_ms() + delay_ms + (span.length / sr) * 1000;
     var cut = !thick && !words && source !== "reverse" && source !== "layer" ? shortened(span) : null;
     if (cut) span = { ids: span.ids, length: cut.length + cut.tail };
+    // in the ending, everything has died away when bar 73 begins
+    var ends = ending_ends_ms(), ending_fade = -1;
+    if (ends > 0) {
+        var room = ends - (take_ms() + delay_ms);
+        if (room < MIN_RETURN_MS) return;
+        if ((span.length / sr) * 1000 > room) {
+            span = { ids: span.ids, length: Math.round(sr * room / 1000) };
+            ending_fade = Math.min(SHORT_TAIL_MS, 0.4 * room);
+        }
+    }
     var end = take_ms() + delay_ms + (span.length / sr) * 1000;
     if (thick) aligned_ends.push(end); else aligned_free_ms = end;
     seg.due = true;
@@ -1370,8 +1652,15 @@ function launch_aligned(id, delay_ms, source, thick, words) {
     if (!thick && !words && place.harm !== 0) place.gain *= HARM_GAIN;
     if (words) { place.src = 1; place.gain = WORDS_GAIN * GHOST_GAIN; place.opposite = true; }
     if (source === "layer") place.gain *= WALL_GAIN;
-    if (source === "reverse") place.rev = true;
+    if (source === "reverse") {
+        // the rest answers with her last line: forwards by default (backwards,
+        // shifted and sieved it sounded strange, 2026-11-30), at her pitch, whole
+        place.rev = REST_BACKWARDS === 1;
+        place.harm = 0;
+        place.noring = true;
+    }
     if (cut) place.release = (cut.tail / sr) * 1000;        // the fade is the margin, not the usual release
+    if (ending_fade > 0) place.release = ending_fade;
     var sc_ = seg_chord[id];
     place.space = spatial_place(words ? "words" : (thick ? "thick" : "thin"), layer, sc_ ? loop_index - sc_.loop : 0);
     if (place.space) place.opposite = false;
@@ -1381,7 +1670,7 @@ function launch_aligned(id, delay_ms, source, thick, words) {
     // the shifter delays what it shifts: start that much earlier — when the
     // moved voice is what will be heard. The pure-tone double is not delayed,
     // so where it has taken over (ghost above one half) the phrase starts on time.
-    place.late = place.harm !== 0 && fx_params(autonomy_level, FX_DEPTH, 0).ghost < 0.5 ? HARM_LATENCY_MS : 0;
+    place.late = 0;                 // a returning phrase is moved by groove~ on its copy: no delay
     delay_ms = Math.max(0, delay_ms - place.late);
     var go = function() {
         seg.due = false;
@@ -1601,10 +1890,12 @@ function allocate_voice() {
 // sound, so a 30ms cut leaves every phrase ending as a chop. The release
 // is long enough to hear as a phrase ending (RELEASE_MS, never more than
 // 30% of the phrase) — the ghost lets go of a note instead of dropping it.
-var RELEASE_MS = 180;
+var RELEASE_SHARE = 0.4;        // of a short phrase
+var ATTACK_MS = 80;             // a return comes in over this (was 30)
+var RELEASE_MS = 400;           // 2026-11-30: 180 cut too hard (her words: the cuts could be kneaded softer)
 
 function release_ms(dur_ms) {
-    return Math.max(30, Math.min(RELEASE_MS, 0.3 * dur_ms));
+    return Math.max(30, Math.min(RELEASE_MS, RELEASE_SHARE * dur_ms));
 }
 
 // Once the fade is over the voice is muted (poly~ mute), so idle voices
@@ -1707,8 +1998,10 @@ function on_chord_ready() {
     }
     if (chord_onsets.length > 600) chord_onsets.shift();
     chord_onset_t = -1;
+    rest_gate();
     aligned_tick();
     inner_voice(chord_pcs(notes));
+    closing_note(chord_pcs(notes));
     if (TRIGGER === "voice") return;
     if (seg_count < 2) return;
     last_chord_ms = elapsed_ms;
@@ -2027,7 +2320,8 @@ var ERODE_MAX     = 0.9;
 var RING_MAX      = 0.8;
 var GHOST_MAX     = 1.0;
 var SMEAR_MAX_MS  = 45;
-var SEND_MAX      = 0.22;     // the room is a place, not a tail: enough to set the ghost back, not to wash the ending
+var SEND_MAX      = 0.32;
+var SEND_PULL     = 0.3;      // act 4 keeps most of its room (0.7 before 2026-11-30: she asked for acts 3 and 4 richer)     // the room is a place, not a tail: enough to set the ghost back, not to wash the ending
 
 function smoothstep(lo, hi, x) {
     if (x <= lo) return 0;
@@ -2051,7 +2345,7 @@ function fx_params(a, depth, conflict) {
         ring:     depth * (ring_base + Math.max(0, SUB_TOP - ring_base) * sub),
         ghost:    depth * GHOST_MAX  * smoothstep(0.7, 0.95, a),
         smear:    depth * SMEAR_MAX_MS * smoothstep(0.2, 0.4, a) * (1 - smoothstep(0.5, 0.65, a)),
-        send:     depth * SEND_MAX   * smoothstep(0.1, 0.8, a) * (1 - 0.7 * smoothstep(0.82, 1.0, a))
+        send:     depth * SEND_MAX   * smoothstep(0.1, 0.8, a) * (1 - SEND_PULL * smoothstep(0.82, 1.0, a))
     };
 }
 
@@ -2078,7 +2372,7 @@ function fx_params(a, depth, conflict) {
 // phrase that does fit). No harmony in force → 0.
 
 var SUBTRACT = 1.0;
-var SUB_TOP  = 0.8;            // the deepest it sieves: the direct voice stays at √(1 − 0.64) = 0.6.
+var SUB_TOP  = 0.55;            // the deepest it sieves: the direct voice stays at √(1 − 0.64) = 0.6.
                               // At 1.0 only the sieve sounded, and on its own it is thin and whistling
 var SUB_FROM = 0.15;          // below this a phrase counts as fitting
 var SUB_FULL = 0.6;           // from here on it is sieved all the way
@@ -2108,7 +2402,13 @@ function set_subtract(v) {
 var HARMONY = 1;
 var HARM_BELOW = [-3, -4, -5];
 var HARM_ABOVE = [3, 4, 5];
+var HARM_WIDE  = [-5, -7, -8, -9];
+var CANON_PART = 0;             // set_canon_part 1: act 3's canon a fourth to a sixth below
+
+function set_canon_part(v) { CANON_PART = v > 0 ? 1 : 0; }   // act 3's canon: a fourth to a sixth below (2026-11-30: -3 to -5 sounded a little strange)
+var WIDE_MARGIN = 0.05;
 var HARM_LATENCY_MS = 0;       // set_harm_latency: what the pitch shifter delays, sent by the patch
+var harm_reported = false;     // the patch reports it once DSP runs (0 for groove~): the audio engine is on
 
 function set_harmony(v) {
     HARMONY = v > 0 ? 1 : 0;
@@ -2118,6 +2418,7 @@ function set_harmony(v) {
 function set_harm_latency(ms) {
     if (typeof ms !== "number" || !(ms >= 0)) return;
     HARM_LATENCY_MS = Math.min(500, ms);
+    harm_reported = true;
 }
 
 function set_ghost_gain(v) {
@@ -2153,11 +2454,12 @@ function chord_fit(c, pcs) {
 // smaller one when they fit equally. 0 when there is nothing to judge by.
 function harmony_shift(seg_id, role, avoid) {
     if (!HARMONY || FX_DEPTH <= 0 || ablation_mode !== "off") return 0;
-    if (role !== "below" && role !== "above") return 0;
+    if (role !== "below" && role !== "above" && role !== "wide") return 0;
     var c = seg_chromas[seg_id];
     if (!c || !current_pcs || !current_pcs.length) return 0;
-    var cand = role === "below" ? HARM_BELOW : HARM_ABOVE;
+    var cand = role === "below" ? HARM_BELOW : (role === "wide" ? HARM_WIDE : HARM_ABOVE);
     var best = 0, best_fit = -1e9, second = null, second_fit = -1e9;
+    if (role === "wide") { best_fit = chord_fit(c, current_pcs) + WIDE_MARGIN; }   // it moves only if that fits clearly better
     for (var i = 0; i < cand.length; i++) {
         if (cand[i] === avoid) continue;      // that part is already being sung
         var f = chord_fit(shifted_chroma(c, cand[i]), current_pcs);
@@ -2172,7 +2474,8 @@ function harmony_role(thick, layer) {
     // the same note differ by a few cents, and as pure tones they beat slowly
     // against each other — the difference between her selves, made audible.
     var f = form_now();
-    if (thick && f.after !== undefined && f.after >= form_units - 1) return "none";
+    if (thick && f.after !== undefined && f.after >= ENDING_LOOPS - 1) return "none";
+    if (thick && f.after !== undefined && !ENDING_PARTS) return "none";   // the ending at her pitch (2026-11-30: moved pure tones read as atonal)
     if (thick) return ["none", "above", "below"][layer % 3];
     // The shifter has no formant correction: a moved voice sounds smaller or
     // larger. Downward by a third reads as a darker shadow of her; upward
@@ -2180,7 +2483,8 @@ function harmony_role(thick, layer) {
     // ever moved down, in act 2. Above is left to the pure tones of the
     // ending, which have no formants to lose. Act 3's canon is already a
     // different line and stays at pitch.
-    if (current_act === 2) return "below";
+    if (current_act === 2) return SHADOW_UNISON ? "none" : "below";   // with a unison shadow: at her pitch, set apart by space
+    if (current_act === 3 && layer === 0 && CANON_PART) return "wide";   // off since 2026-11-30: a part under the canon sounded strange
     return "none";
 }
 
@@ -2438,6 +2742,8 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
 
     var fx = fx_params(autonomy_level, FX_DEPTH, conflict);
     var src = place.src ? 1 : 0;
+    var hcopy = harm !== 0 && !src && !place.shadow;   // the voice copies the phrase and moves it (p harm)
+    if (hcopy) fx.smear = 0;        // the grain cloud reads the memory itself and would stay at her pitch
     if (src) {
         // the words alone: nothing is taken from them and nothing added but a little room
         fx.mirror = 0; fx.erode = 0; fx.ring = 0; fx.ghost = 0; fx.smear = 0;
@@ -2452,6 +2758,9 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
         fx.mirror = 0; fx.erode = 0; fx.smear = 0; fx.ghost = 0;
     }
     voice_shadow[voice_idx] = !!place.shadow;
+    voice_closing[voice_idx] = source === "close";
+    if (place.noring) fx.ring = 0;
+    if (FORM_ON && form_now().after !== undefined) fx.ghost = Math.min(fx.ghost, ENDING_GHOST);
     if (fx.ring > 0) send_ring(place.pcs, autonomy_level);
 
     // outlet 1 → poly~ ss_voice: target voice, then its settings, then
@@ -2473,10 +2782,18 @@ function start_voice(voice_idx, seg_id, seg, waited_ms, source, strat, scale, pl
         outlet(1, "jump", start_ms);
         outlet(1, "ramp", end_ms, dur_ms);
     }
+    // the moved phrase: p harm copies it out of the memory into the voice's
+    // own buffer (eroded as it goes) and groove~ plays the copy. After the
+    // jump, so the onset closes the shifted path before the copy opens it.
+    if (hcopy) {
+        var nfr = Math.round(dur_ms * sr / 1000);
+        outlet(1, "hseg", seg.start, nfr, place.rev ? -1 : 1, place.rev ? dur_ms : 0,
+               seg.p_ok ? -fx.erode : 0);
+    }
     // gains last: these messages reach the audio thread one by one, and a
     // gain that opens before the jump has landed plays a few ms of wherever
     // the voice stood before — a tick at the start of the phrase
-    var atk = place.attack || 30;
+    var atk = place.attack || ATTACK_MS;
     var mv = sp && dur_ms >= MOVE_MIN_MS ? movement(place.move, pan) : null;
     if (mv) {
         // two breakpoints on each line~: in over the attack, then on to where

@@ -8,11 +8,12 @@ const BUF_SEC = 480;                     // ss.listener records up to 8 minutes
 const BUF_SAMPS = BUF_SEC * SR;
 const P = sec => sec / BUF_SEC;          // record position (0..1) of a time in seconds
 
-function fresh() {
+function fresh(gate) {
     const l = load("ss_listener_logic.js");
     l.loadbang();
     l.set_samplerate(SR);                    // the patch sends this from [adstatus sr]
     l.start();
+    if (!gate) l.set_seg_gate(0);            // these tests record into a silent buffer
     l.__test.clearOut();
     return l;
 }
@@ -469,4 +470,105 @@ test("guards: the input level goes out ten times a second, and a phrase that nev
     sing(l, 0.2, 500, 12500);
     sing(l, 0.2, 8200, 13000);
     assert.equal(l.__test.calls(1, "phrase_stop").length, 3, "a new phrase is watched again");
+});
+
+// ── which pieces are her voice ────────────────────────────────
+
+// a stretch of the recording at a level in dB under full scale (a sine: rms = amp / sqrt 2)
+// (writes into the buffer as it stands; resizing would clear what was written before)
+function voiceAt(l, from_s, to_s, db) {
+    let b = l.__test.buffers.ss_corpus;
+    if (!b || b.frames < 60 * SR) b = l.__test.resizeBuffer("ss_corpus", 1, 60 * SR);
+    const amp = Math.SQRT2 * Math.pow(10, db / 20);
+    for (let i = Math.round(from_s * SR); i < Math.round(to_s * SR); i++) b.data[0][i] = amp * Math.sin(2 * Math.PI * i / 100);
+}
+const kept = l => l.__test.calls(1, "segment").map(c => Math.round(c.args[2] / SR * 10) / 10);
+
+test("segment gate: her voice is kept, noise on its own is not counted", () => {
+    const l = fresh(true);
+    voiceAt(l, 0, 60, -85);                     // the room
+    voiceAt(l, 2, 4, -35);                      // she sings
+    l.onset(P(2)); l.onset(P(4));            // 0-2 s: room only; 2-4 s: her
+    l.onset(P(10));                          // 4-10 s: room again (cut in pieces, all quiet)
+    l.level(0.001, P(12));                   // time passes
+    assert.deepEqual(kept(l), [2], "only the sung piece");
+    assert.equal(l.__test.last(3, "count").args[1], 1, "the counter says 1");
+    assert.ok(l.__test.calls(3, "/ss/log/drop").length >= 1, "the noise is logged as dropped (the long silent stretch is skipped as a pause before that)");
+});
+
+test("segment gate: a quiet piece is kept next to her voice, before or after it, and not on its own", () => {
+    const l = fresh(true);
+    voiceAt(l, 0, 60, -90);
+    voiceAt(l, 1, 3, -30);                      // her
+    voiceAt(l, 3, 4, -62);                      // a soft tail: 32 dB under her, right after
+    voiceAt(l, 8, 9, -62);                      // the same level alone
+    voiceAt(l, 12, 13, -62);                    // a breath before she sings again
+    voiceAt(l, 13.5, 15, -31);                  // her
+    [1, 3, 4, 8, 9, 12, 13, 13.5, 15].forEach(t => l.onset(P(t)));
+    l.level(0.001, P(17));
+    assert.deepEqual(kept(l), [1, 3, 12, 13.5], "the tail and the breath; not the piece at 8 s");
+});
+
+test("segment gate: the reference is tonight's loudest segment, not a fixed level", () => {
+    const quiet = fresh(true);
+    voiceAt(quiet, 0, 30, -95);
+    voiceAt(quiet, 1, 3, -48); voiceAt(quiet, 5, 7, -70);   // a quiet singer: her voice at -48, a sound 22 dB under
+    [1, 3, 5, 7].forEach(t => quiet.onset(P(t)));
+    quiet.level(0.001, P(9));
+    assert.deepEqual(kept(quiet), [1, 5], "-70 is within 26 dB of her -48");
+});
+
+test("segment gate: a dropped piece that ended a phrase passes the mark to the piece before it", () => {
+    const l = fresh(true);
+    voiceAt(l, 0, 30, -90);
+    voiceAt(l, 1, 3, -30);
+    l.onset(P(1)); l.onset(P(3));            // seg_1 is her, 1-3 s
+    l.stop(P(5));                            // 3-5 s: nothing; the take ends there
+    assert.deepEqual(kept(l), [1]);
+    done(l);
+    const r = l.__test.last(1, "seg_ready");
+    assert.equal(r.args[3], 1, "seg_1 now ends the phrase");
+});
+
+test("rests of the song: what begins in a rest is not a segment, and recall is not told she began", () => {
+    const l = fresh(true);
+    const quiet = (from, to) => { for (let x = from; x < to; x += 0.02) l.level(0.0005, P(x)); };
+    voiceAt(l, 0, 30, -90);
+    voiceAt(l, 1, 3, -30);                   // she sings
+    l.level(0.05, P(1)); l.onset(P(1)); l.onset(P(3));
+    quiet(3, 4);                             // and stops: the phrase closes
+    l.rest(1);                               // recall: the interlude
+    voiceAt(l, 5, 7, -30);                   // she hums in it
+    const begun = l.__test.calls(1, "phrase_begin").length;
+    l.level(0.05, P(5));                     // her voice opens the gate
+    assert.equal(l.__test.calls(1, "phrase_begin").length, begun, "no shadow of a hum");
+    l.onset(P(7));
+    quiet(7, 7.6);
+    l.rest(0);                               // one beat before the strophe
+    voiceAt(l, 8, 10, -30);
+    l.level(0.05, P(8)); l.onset(P(8)); l.onset(P(10));
+    quiet(10, 11);
+    assert.deepEqual(kept(l).map(Math.round), [1, 8], "the hum at 5 s is gone, the strophe is kept");
+    assert.ok(l.__test.calls(3, "/ss/log/drop").some(c => c.args[4] === "rest"), "logged as a rest");
+});
+
+test("her pitch: a note that reads the same three times, while she sings, goes out once as her_note <midi>", () => {
+    const l = fresh();
+    const notes = () => l.__test.calls(1, "her_note").map(c => c.args[1]);
+    l.pitch(440, 0.9);                                       // the gate is closed: not her
+    assert.deepEqual(notes(), []);
+    l.level(0.1, P(1));                                      // she sings
+    l.pitch(440, 0.9); l.pitch(441, 0.9);
+    assert.deepEqual(notes(), [], "twice is a slide, not yet a note");
+    l.pitch(439, 0.9);
+    assert.deepEqual(notes(), [69], "A, once settled");
+    l.pitch(440, 0.9);
+    assert.deepEqual(notes(), [69], "once per note");
+    l.pitch(523.3, 0.2); l.pitch(523.3, 0.2);
+    assert.deepEqual(notes(), [69], "not sure enough");
+    l.pitch(523.3, 0.9); l.pitch(523.3, 0.9); l.pitch(523.3, 0.9);
+    assert.deepEqual(notes(), [69, 72]);
+    l.rest(1);
+    l.pitch(440, 0.9); l.pitch(440, 0.9); l.pitch(440, 0.9);
+    assert.deepEqual(notes(), [69, 72], "nothing in a rest of the song");
 });

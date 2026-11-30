@@ -118,6 +118,7 @@ function act(n) {
 }
 
 function in_level() {}            // on the ss_segment bus, for ss.recall
+function her_note() {}            // on the ss_segment bus, for ss.recall (her pitch)
 
 function onset_notify() {
     onset_count++;

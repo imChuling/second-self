@@ -13,6 +13,13 @@ function fresh(opts) {
     if (!(opts && opts.voice)) r.set_trigger("chord");  // most tests drive recalls with chords
     if (!(opts && opts.chance)) r.set_chance(0);        // choices by score stay the best one
     if (!(opts && opts.shorten)) r.set_shorten(0);      // act 4 returns stay whole
+    if (!(opts && opts.soft)) {                          // the timing tests were written for the hard cuts
+        r.RELEASE_MS = 180; r.RELEASE_SHARE = 0.3; r.ATTACK_MS = 30; r.SHORT_TAIL_MS = 600;
+    }
+    if (!(opts && opts.current)) {                       // written for half-second phrases and the first sieve
+        r.MIN_RETURN_MS = 0; r.SHORT_MIN_MS = 500; r.NOTE_MIN_MS = 600; r.NOTE_PURITY = 0.4;
+        r.SUB_TOP = 0.8; r.REST_BACKWARDS = 1; r.SHADOW_UNISON = 0; r.ENDING_PARTS = 1; r.ENDING_GHOST = 1; r.CANON_PART = 1;
+    }
     r.__test.clearOut();
     return r;
 }
@@ -425,6 +432,7 @@ test("set_samplerate: ignores non-numbers", () => {
 test("idle voices are muted: all at load, each one 30ms after its release fade has ended", () => {
     const r = load("ss_recall_logic.js");
     r.loadbang();
+    r.RELEASE_MS = 180; r.RELEASE_SHARE = 0.3;         // the timings below are those of the hard cuts
     // each voice on its own: after "mute 0 1" poly~ would not unmute single voices
     assert.deepEqual(r.__test.calls(1, "mute").map(c => Array.from(c.args)), [1, 2, 3, 4, 5, 6, 7, 8].map(v => ["mute", v, 1]));
     assert.ok(r.__test.calls(1, "mute").every(c => c.args[1] !== 0), "never the global form");
@@ -1191,12 +1199,14 @@ test("form, act 4: half a strophe away, from the earliest takes", () => {
     assert.equal(answered(formTake(4, 0.9, ["A1a", "A2a", "A3a", "B3a", "A4a"], 14)), "A1a", "she is on b1: it is back at the beginning, the oldest a1");
 });
 
-test("form: after the last strophe the ghost sings the strophe through; rests are kept in act 2", () => {
+test("form: after the last strophe the ghost sings any unit, in an order of its own; rests are kept in act 2", () => {
     const t = formTake(4, 0.9, ["A1a", "A1b", "B3a", "B3b"], 16);
     assert.equal(t.r.form_ended(), true);
-    assert.equal(answered(t), "A1a", "first loop of the ending: unit 0");
-    const u = formTake(4, 0.9, ["A1a", "A1b", "B3a", "B3b"], 18);
-    assert.equal(answered(u), "B3a", "third loop of the ending: unit 2");
+    t.r.Math.random = () => 0.99;                            // the order it draws: 0 1 2 3
+    assert.equal(answered(t), "A1a", "first loop of the ending, its first unit");
+    const u = formTake(4, 0.9, ["A1a", "A1b", "B3a", "B3b"], 17);
+    u.r.Math.random = () => 0;                               // the order it draws: 1 2 3 0
+    assert.equal(answered(u), "A1b", "second loop: another order");
     const rest = formTake(2, 0.3, ["A1a", "A1b", "A2a", "A2b"], 6, r => { r.set_words(0); r.set_reverse(0); });
     assert.equal(answered(rest), null, "without the words and the reversal, act 2 keeps the rest between strophes");
     assert.equal(rest.r.owed, 0, "and the answer is not carried into the next strophe");
@@ -1250,8 +1260,8 @@ test("a phrase returns whole: the segments that follow without a gap, up to the 
     assert.equal(jumps(t.r), 1, "its later segments do not return on top of it");
 });
 
-test("after the last strophe the ghost sings it through once, then is silent; no associative jump while aligned", () => {
-    const t = formTake(4, 0.9, ["A1a", "A1b", "B3a", "B3b"], 20);
+test("after the last strophe the ghost sings for two loops, then is silent; no associative jump while aligned", () => {
+    const t = formTake(4, 0.9, ["A1a", "A1b", "B3a", "B3b"], 18);
     assert.equal(answered(t), null);
     assert.equal(t.r.owed, 0);
     const u = formTake(4, 0.9, ["A1a", "A1b", "B3a", "B3b"], 16);
@@ -1282,9 +1292,71 @@ test("the words that left: in the rests of acts 2 and 3 only the percussive part
 test("the ending comes back to one pitch on its last line", () => {
     const mid = formTake(4, 0.9, ["A1a", "A2a", "A3a"], 16);
     assert.equal(mid.r.harmony_role(true, 1), "above");
-    const last = formTake(4, 0.9, ["B3b", "B4b"], 19);
+    const last = formTake(4, 0.9, ["B3b", "B4b"], 17);
     assert.equal(last.r.harmony_role(true, 1), "none");
     assert.equal(last.r.harmony_role(true, 2), "none");
+});
+
+test("the closing: on the last bar of the ending (bar 72) one held note of hers, the root if she held it; it outlasts the stop, not the mute", () => {
+    const held = (r, id, pc, purity) => {
+        r.segment(id, 0, 2 * HALF_SEC, 0);
+        const c = chroma([pc]).map((v, k) => v > 0 ? purity : (1 - purity) / 11);
+        r.seg_chroma.apply(null, [id].concat(c));
+        r.seg_ready(id, 1, 1);
+    };
+    const t = formTake(4, 0.9, ["A1a"], 17, r => { held(r, "fifth", 7, 0.9); held(r, "root", 0, 0.6); held(r, "off", 2, 0.9); });
+    t.chord(17 * LOOP + 1000, DM); t.chord(17 * LOOP + 2000, GM);
+    assert.equal(t.r.__test.calls(2, "/ss/log/close").length, 0, "not before the last bar");
+    t.chord(17 * LOOP + 3000, CM);                           // the last chord of the ending: bar 72
+    const c = t.r.__test.last(2, "/ss/log/close");
+    assert.ok(c, "it is played");
+    assert.equal(c.args[1], "root", "C under C major: the root, though the fifth is purer");
+    const rec = t.r.__test.last(2, "/ss/log/recall").args;
+    assert.equal(rec[8], "close");
+    assert.equal(rec[6], (2 * HALF_SEC * 0.8 / SR) * 1000, "its attack skipped, the rest of it");
+    assert.equal(t.r.closed, true);
+    t.chord(18 * LOOP, AM);
+    assert.equal(t.r.__test.calls(2, "/ss/log/close").length, 1, "once");
+    const v = rec[3] - 1;
+    assert.equal(t.r.voice_closing[v], true);
+    const before = t.r.__test.calls(1, "gainL").length;
+    t.r.hush(true);
+    assert.equal(t.r.__test.calls(1, "gainL").length, before, "the music stopping lets it ring");
+    t.r.hush();
+    assert.ok(t.r.__test.calls(1, "gainL").length > before, "the mute fades it");
+    t.r.owe(1, "phrase", false); t.r.__test.advance(400);
+    assert.notEqual(t.r.__test.last(2, "/ss/log/recall").args[8], "phrase", "nothing new after it");
+    const early = formTake(4, 0.9, ["A1a"], 16, r => held(r, "root", 0, 0.6));
+    [DM, GM, CM].forEach((n, i) => early.chord(16 * LOOP + (i + 1) * 1000, n));
+    assert.equal(early.r.__test.calls(2, "/ss/log/close").length, 0, "not at the end of the first loop of the ending");
+});
+
+test("rests are not recorded: recall says so to the listener, and reopens one beat before the strophe", () => {
+    const t = aligned(1, 0.1, true);
+    t.r.set_form(4, 8, 4, 8);                                // loops: 0 intro, 1-2 strophe, 3 rest, 4-5 strophe
+    const rest = () => { const c = t.r.__test.last(3, "rest"); return c ? c.args[1] : null; };
+    // a 4-bar loop of 4 s: a beat every 250 ms, a chord every bar
+    const loop = (k, upto) => {
+        for (let b = 0; b < (upto || 16); b++) {
+            t.at(k * 4000 + b * 250); t.r.beat();
+            if (b % 4 === 0) playChord(t.r, [AM, DM, GM, CM][b / 4]);
+        }
+    };
+    loop(0, 13);                                             // the introduction, up to its last chord
+    assert.equal(rest(), 1, "the introduction is a rest");
+    t.r.__test.advance(740);
+    assert.equal(rest(), 1, "not yet");
+    t.r.__test.advance(20);
+    assert.equal(rest(), 0, "one beat (250 ms) before the strophe: a pickup note is kept");
+    for (let k = 1; k < 3; k++) loop(k);
+    assert.equal(rest(), 0, "the strophe");
+    loop(3, 1);
+    assert.equal(rest(), 1, "the rest after it");
+    t.r.set_rest_gate(0);
+    assert.equal(rest(), 0, "set_rest_gate 0: everything is recorded");
+    const n = t.r.__test.calls(3, "rest").length;
+    loop(3, 5);
+    assert.equal(t.r.__test.calls(3, "rest").length, n, "sent only when it changes");
 });
 
 // ── a part of its own ─────────────────────────────────────────
@@ -1308,7 +1380,11 @@ test("harmony_shift: of the role's intervals, the one that puts the phrase on th
 test("harmony: act 2 below her, acts 3 and 4 at pitch; the ending in three parts; conflict is measured on the moved phrase", () => {
     const harmOf = t => { answered(t); return t.r.__test.last(1, "harm").args[1]; };
     assert.ok(harmOf(formTake(2, 0.3, ["A1a"], 4)) < 0, "act 2");
-    assert.equal(harmOf(formTake(3, 0.6, ["A1a", "A1b"], 7)), 0, "act 3: her recorded voice is never moved up");
+    assert.equal(harmOf(formTake(3, 0.6, ["A1a", "A1b"], 7)), 0, "act 3: a phrase that already fits stays at her pitch");
+    const w = fresh({ voice: true });
+    playChord(w, AM);
+    w.segment("d", 0, HALF_SEC, 0); w.seg_chroma.apply(null, ["d"].concat(chroma([2, 5, 9])));   // D minor over A minor
+    assert.equal(w.harmony_shift("d", "wide"), -5, "act 3's canon: a fourth below lands it on A C E");
     assert.equal(harmOf(formTake(4, 0.9, ["A1a", "A1b", "B3a"], 12)), 0, "act 4");
     const e = formTake(4, 0.9, ["A1a", "A2a", "A3a"], 16);
     e.r.owe(3, "proactive", true);
@@ -1321,31 +1397,86 @@ test("harmony: act 2 below her, acts 3 and 4 at pitch; the ending in three parts
     assert.ok(r.harmony_conflict("b", 0) > r.harmony_conflict("b", -2), "B moved to A no longer conflicts");
 });
 
-test("louder, and by ear: set_ghost_gain scales it; the shifter's latency is taken off the wait", () => {
+test("louder, and by ear: set_ghost_gain scales it; a returning phrase is on time (groove~ has no delay)", () => {
     const t = formTake(2, 0.3, ["A1a"], 4);
     t.r.set_space(0);
     t.r.set_ghost_gain(1.5);
-    t.r.set_harm_latency(100);
+    t.r.set_harm_latency(100);                               // the shadow's shifter: not this path
     t.r.owe(1, "phrase", false);
-    t.r.__test.advance(190);
+    t.r.__test.advance(290);
     assert.equal(jumps(t.r), 0);
     t.r.__test.advance(20);
-    assert.equal(jumps(t.r), 1, "300 ms − 100 ms");
+    assert.equal(jumps(t.r), 1, "at its place, 300 ms: nothing is taken off the wait");
+    assert.ok(t.r.__test.last(1, "hseg"), "copied and moved by groove~");
     assert.ok(Math.abs(power(t.r) - 1.5 * t.r.THIN_GAIN * t.r.HARM_GAIN) < 1e-9, "a part at an interval is louder than a unison");
-    // HALF_SEC phrase, 150 ms release (30%): the fade waits for the shifter
+    // HALF_SEC phrase, 150 ms release (30%): released at its own end
     const fades = () => t.r.__test.calls(1, "gainL").filter(c => c.args[1] === 0).length;
-    t.r.__test.advance(340);
-    assert.equal(fades(), 0, "350 ms in, the unshifted release point: not yet");
-    t.r.__test.advance(120);
-    assert.equal(fades(), 1, "released 100 ms later");
-    // where the pure tone has taken over, the phrase is not started early
-    const e = formTake(4, 0.95, ["A1a", "A2a", "A3a"], 16);
-    e.r.set_harm_latency(100);
+    t.r.__test.advance(330);
+    assert.equal(fades(), 0, "330 ms in: not yet");
+    t.r.__test.advance(40);
+    assert.equal(fades(), 1, "released at 350 ms, no wait for a shifter");
+});
+
+test("softer cuts: a return comes in over 80 ms and lets go over 400 ms (40% of a short phrase)", () => {
+    const r = fresh({ soft: true });
+    assert.equal(r.ATTACK_MS, 80);
+    assert.equal(r.release_ms(4000), 400);
+    assert.equal(r.release_ms(500), 200);
+    assert.equal(r.SHORT_TAIL_MS, 900);
+});
+
+test("after the take of 2026-11-30: no returns under 1.2 s; the rest answers forwards, at pitch, unsieved; a lighter sieve", () => {
+    const r = fresh({ current: true });
+    assert.equal(r.MIN_RETURN_MS, 1200);
+    assert.equal(r.SHORT_MIN_MS, 1200);
+    assert.equal(r.SUB_TOP, 0.55);
+    assert.equal(r.REST_BACKWARDS, 0);
+    const short = formTake(2, 0.3, ["A1a"], 4, x => { x.MIN_RETURN_MS = 1200; });   // her phrase is half a second
+    assert.equal(answered(short), null, "too short to return");
+    const t = formTake(2, 0.3, ["A1a", "A1b"], 3, x => { x.REST_BACKWARDS = 0; });  // the rest after the first strophe
+    t.r.__test.advance(400);
+    assert.ok(jumps(t.r) >= 1);
+    const j = t.r.__test.last(1, "jump").args[1], ramp = t.r.__test.last(1, "ramp").args[1];
+    assert.ok(ramp > j, "forwards");
+    assert.equal(t.r.__test.last(1, "harm").args[1], 0, "at her pitch");
+    assert.equal(t.r.__test.last(1, "ring").args[1], 0, "not sieved");
+});
+
+test("act 2 since the third take: the shadow at her pitch, tight; the earlier take at her pitch, across the room", () => {
+    const t = formTake(2, 0.3, ["A1a"], 4, r => { r.SHADOW_UNISON = 1; });
+    const r = t.r;
+    r.set_harm_latency(85);
+    r.phrase_begin(60 * 44100);
+    assert.equal(r.__test.last(1, "harm").args[1], 0, "the shadow: unshifted");
+    const sh = r.__test.last(2, "/ss/log/recall").args;
+    assert.equal(sh[8], "shadow");
+    r.her_note(72); r.__test.advance(100);
+    assert.equal(r.__test.calls(1, "harm").length, 1, "and it does not follow her notes");
+    r.owe(1, "phrase", false);
+    r.__test.advance(400);
+    assert.equal(r.__test.last(2, "/ss/log/recall").args[8], "phrase");
+    assert.equal(r.__test.last(1, "harm").args[1], 0, "the earlier take: at her pitch");
+    assert.ok(r.__test.last(1, "far").args[1] >= 0.9, "far: the far side of the room");
+    assert.equal(fresh({ current: true }).CANON_PART, 0, "act 3's canon at her pitch");
+    assert.ok(Math.abs(r.__test.last(2, "/ss/log/recall").args[5] - 0.5) >= 0.35, "across the room");
+});
+
+test("the ending since the fourth take: every part at her pitch, the pure tones at most half; a closing note is found even without a clear held note", () => {
+    const e = formTake(4, 0.95, ["A1a", "A2a", "A3a"], 16, r => { r.ENDING_PARTS = 0; r.ENDING_GHOST = 0.5; });
     e.r.owe(3, "proactive", true);
-    e.r.__test.advance(250);
-    assert.equal(jumps(e.r), 0, "all three wait for their place at 300 ms");
-    e.r.__test.advance(100);
-    assert.equal(jumps(e.r), 3);
+    e.r.__test.advance(400);
+    const harms = e.r.__test.calls(1, "harm").map(c => c.args[1]);
+    assert.ok(harms.length >= 2 && harms.every(h => h === 0), "at her pitch: " + harms);
+    assert.ok(e.r.__test.calls(1, "ghost").every(c => c.args[1] <= 0.5), "half of her voice stays");
+    const vague = (r, id, pc) => {                           // a long phrase whose strongest pitch class is pc, not a clear note
+        r.segment(id, 0, 3 * HALF_SEC, 0);
+        const c = new Array(12).fill(0.08); c[pc] = 0.15;
+        r.seg_chroma.apply(null, [id].concat(c));
+        r.seg_ready(id, 1, 1);
+    };
+    const t = formTake(4, 0.9, ["A1a"], 17, r => vague(r, "v", 0));
+    t.chord(17 * LOOP + 1000, DM); t.chord(17 * LOOP + 2000, GM); t.chord(17 * LOOP + 3000, CM);
+    assert.equal(t.r.__test.last(2, "/ss/log/close").args[1], "v", "C under C major, though not a clear note");
 });
 
 // ── subtractive harmonization ─────────────────────────────────
@@ -1418,7 +1549,8 @@ test("subtractive is off in ablation, and config logs its amount", () => {
 
 // ── the shadow: the nearest self ──────────────────────────────
 
-test("shadow: in act 2 one voice sings what she is singing now, below her; it lets go when she stops", () => {
+test("shadow: in act 2 one voice sings what she is singing now, below her (pitchshift~, not copied); it lets go when she stops", () => {
+    assert.equal(fresh().SHADOW, 1, "on by default");
     const t = formTake(2, 0.3, ["A1a"], 4);
     const r = t.r;
     r.set_harm_latency(85);
@@ -1430,6 +1562,7 @@ test("shadow: in act 2 one voice sings what she is singing now, below her; it le
     assert.ok(Math.abs(r.__test.last(1, "jump").args[1] - 60000) < 1, "it reads the recording where her phrase began");
     const h = r.__test.last(1, "harm").args[1];
     assert.ok([-3, -4, -5].indexOf(h) >= 0, "a third or a fourth below: " + h);
+    assert.equal(r.__test.calls(1, "hseg").length, 0, "nothing is copied: it reads what is being recorded");
     for (const k of ["erode", "smear", "mirror", "ghost"]) assert.equal(r.__test.last(1, k).args[1], 0, k);
     assert.ok(Math.abs(power(r) - r.SHADOW_GAIN * r.GHOST_GAIN) < 1e-9);
     // the earlier take returns at its place and takes another interval
@@ -1438,7 +1571,10 @@ test("shadow: in act 2 one voice sings what she is singing now, below her; it le
     assert.equal(jumps(r), 2);
     assert.equal(r.__test.last(2, "/ss/log/recall").args[1], "A1a");
     const far = r.__test.last(1, "harm").args[1];
-    assert.ok(far !== 0 && far !== h, "then sings " + far + ", now sings " + h);
+    assert.ok([-3, -4, -5].indexOf(far) >= 0 && far !== h, "the earlier take sings below her, another interval: " + far);
+    const hs = r.__test.last(1, "hseg").args;
+    assert.equal(hs[3], 1, "copied for the shifter, played forwards");
+    assert.equal(r.__test.last(1, "smear").args[1], 0, "no grain cloud on a moved phrase");
     // she stops: the shadow is released, the earlier take is not
     const fades = () => r.__test.calls(1, "gainL").filter(c => c.args[1] === 0).length;
     const before = fades();
@@ -1462,8 +1598,48 @@ test("shadow: only in act 2, and not in ablation, at fx depth 0 or with harmony 
     }
 });
 
+test("the shadow follows her notes: a chord tone a fourth to a sixth under her, near the one it held; not parallel thirds", () => {
+    const r = fresh();
+    // A minor: A C E
+    assert.equal(r.follow_interval(69, [9, 0, 4], -1), -5, "she sings A: E under her (a fourth), not C (a third)");
+    assert.equal(r.follow_interval(72, [9, 0, 4], -1), -8, "she sings C: E an sixth below, not A a third below");
+    assert.equal(r.follow_interval(76, [9, 0, 4], 69), -7, "she sings E: A a fifth below, the tone it held");
+    assert.equal(r.follow_interval(71, [9, 0, 4], -1), -7, "she sings B (not in the chord): E a fifth below");
+    assert.equal(r.follow_interval(70, [], -1), 0, "no harmony: nothing");
+    const t = formTake(2, 0.3, ["A1a"], 4);                  // AM in force
+    t.r.phrase_begin(60 * 44100);
+    const v = t.r.voice_shadow.indexOf(true) + 1;
+    t.r.shadow_harm = -4;                                    // C - 4 = A flat: off the chord, so it moves
+    t.r.__test.clearOut();
+    t.r.her_note(72);                                            // she sings C
+    assert.equal(t.r.__test.calls(1, "harm").length, 0, "not at once");
+    t.r.__test.advance(t.r.SHADOW_NOTE_DELAY_MS + 1);
+    assert.deepEqual(Array.from(t.r.__test.last(1, "target").args), ["target", v], "the shadow's own voice");
+    assert.equal(t.r.__test.last(1, "harm").args[1], -8);
+    t.r.__test.clearOut();
+    t.r.her_note(72);
+    t.r.__test.advance(100);
+    assert.equal(t.r.__test.calls(1, "harm").length, 0, "the same note: nothing new");
+    t.r.her_note(73);                                        // C sharp: a slide, outside the loop's scale
+    t.r.__test.advance(100);
+    assert.equal(t.r.__test.calls(1, "harm").length, 0, "outside the scale: not a note");
+    t.r.her_note(76);                                        // E: E - 8 = G sharp, off the chord: it moves
+    t.r.__test.advance(100);
+    assert.equal(t.r.__test.calls(1, "harm").length, 1, "E: a new interval");
+    t.r.__test.clearOut();
+    t.r.her_note(79);                                        // G: the interval it holds still lands on the chord? keep it if so
+    t.r.__test.advance(100);
+    const kept = (79 + t.r.shadow_harm) % 12;
+    assert.ok([9, 0, 4].indexOf(((kept % 12) + 12) % 12) >= 0 || t.r.__test.calls(1, "harm").length === 1);
+    t.r.__test.clearOut();
+    t.r.set_follow(0);
+    t.r.her_note(72);
+    t.r.__test.advance(100);
+    assert.equal(t.r.__test.calls(1, "harm").length, 0, "set_follow 0: one interval for the phrase");
+});
+
 test("shadow: a new phrase replaces the shadow of the last one; it never counts as a recalled segment", () => {
-    const t = formTake(2, 0.3, ["A1a"], 4);
+    const t = formTake(2, 0.3, ["A1a"], 4, r => r.set_shadow(1));
     const r = t.r;
     r.phrase_begin(60 * 44100);
     r.phrase_begin(62 * 44100);
@@ -1556,6 +1732,7 @@ test("space: tonal distance is spatial distance — a phrase off the chord stand
     const run = pcs => {
         const t = aligned(3, 0.6);
         t.r.set_proactive(0);
+        t.r.set_harmony(0);                                  // at pitch: the conflict is the phrase's own
         t.chord(0, AM);
         sung(t.r, "p", 300, pcs, false);
         t.chord(3700, DM);
@@ -1685,8 +1862,8 @@ test("inner voice: the same note returns under another chord with another functi
     assert.equal(inner(t.r).join(" "), "C C C", "third of A minor, seventh of D minor, root of C — not under G, where it is no chord tone");
 });
 
-test("inner voice: only in act 3, only with the music, off at fx depth 0, in ablation and with set_inner 0", () => {
-    for (const [actN, aut] of [[2, 0.3], [4, 0.9]]) {
+test("inner voice: in acts 3 and 4, only with the music, off at fx depth 0, in ablation and with set_inner 0", () => {
+    for (const [actN, aut] of [[2, 0.3]]) {
         const t = innerTake(actN, aut);
         loopAt(t, 2);
         assert.equal(inner(t.r).length, 0, "act " + actN);
@@ -1851,7 +2028,7 @@ test("leak test: the newest phrase is played with her silent, and what comes bac
 
 test("leak: with too much coming back the shadow does not start; with some, it is quieter", () => {
     const gainOf = leak => {
-        const t = formTake(2, 0.3, ["A1a"], 4, r => { r.leak_gain = leak; });
+        const t = formTake(2, 0.3, ["A1a"], 4, r => { r.leak_gain = leak; r.set_shadow(1); });
         t.r.__test.clearOut();
         t.r.phrase_begin(60 * 44100);
         if (!jumps(t.r)) return 0;
@@ -1865,7 +2042,7 @@ test("leak: with too much coming back the shadow does not start; with some, it i
 });
 
 test("runaway: input far above her loudest of act 1 while the ghost sounds fades everything and keeps the shadow off", () => {
-    const t = formTake(1, 0.1, ["A1a"], 4);
+    const t = formTake(1, 0.1, ["A1a"], 4, r => r.set_shadow(1));
     const r = t.r;
     for (let i = 0; i < 20; i++) r.in_level(0.1);            // act 1: this is her
     assert.equal(r.base_peak, 0.1);
@@ -1909,7 +2086,7 @@ test("status: the first thing missing, in the order it has to be fixed, then rea
     assert.equal(st(), "no clock: load ss.autonomy after ss.listener", "the clock stopped 3 s ago");
     r.autonomy(0.1);
     assert.equal(st(), "waiting for the audio engine");
-    r.set_harm_latency(85.3); r.autonomy(0.1);
+    r.set_harm_latency(0); r.autonomy(0.1);                 // groove~ reports 0: the engine is on all the same
     assert.equal(st(), "ready: press play");
     const n = r.__test.calls(3, "status").length;
     r.autonomy(0.1); r.in_level(0.002);
@@ -1923,7 +2100,7 @@ test("status: the first thing missing, in the order it has to be fixed, then rea
 });
 
 test("mute: fades the ghost, lets nothing new start, says so; the soundcheck still plays", () => {
-    const t = formTake(2, 0.3, ["A1a"], 4);
+    const t = formTake(2, 0.3, ["A1a"], 4, r => r.set_shadow(1));
     const r = t.r;
     r.phrase_begin(60 * 44100);
     assert.equal(jumps(r), 1);
@@ -1942,7 +2119,7 @@ test("mute: fades the ghost, lets nothing new start, says so; the soundcheck sti
 });
 
 test("voices: the panel is told which voices sound, as a bitmask, only when it changes", () => {
-    const t = formTake(2, 0.3, ["A1a"], 4);
+    const t = formTake(2, 0.3, ["A1a"], 4, r => r.set_shadow(1));
     const r = t.r;
     const masks = () => r.__test.calls(3, "voices").map(c => c.args[1]);
     r.__test.clearOut();
