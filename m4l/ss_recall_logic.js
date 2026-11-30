@@ -575,6 +575,27 @@ var aligned_tasks = [];
 var aligned_ends = [];         // end times of the phrases sounding (thick)
 var aligned_layer = 0;
 var TAKE_START_TOL_MS = 500;
+var OPEN_LATE_MS = 1000;        // a first chord later than this did not open the loop
+
+// Live's song position, sent at every beat (p inputs: metro 4n -> transport):
+// `songpos <bars> <beats>`. The loop a moment falls in is counted from it
+// (2026-11-30: the take had started in the middle of the song, and the ending
+// ran a bar over when loops were counted from the first chord heard).
+var song_beat = -1;             // beats from the start of bar 1, at song_wall
+var song_wall = -1;
+
+function songpos(bars, beats) {
+    if (typeof bars !== "number" || typeof beats !== "number" || bars < 1) return;
+    song_beat = (bars - 1) * 4 + (beats - 1);
+    song_wall = wall_ms();
+}
+
+// the loop of the song at this wall-clock time, or -1 when the song position is not known
+function song_loop_at(w) {
+    if (song_beat < 0 || !(beat_iv_ms > 0) || w - song_wall > 4 * beat_iv_ms) return -1;
+    var b = Math.round(song_beat + (w - song_wall) / beat_iv_ms);
+    return Math.floor(b / (4 * LOOP_BARS));
+}
 var ALIGN_SHIFT_MS = 0;        // set_align_shift: trims every return by ear (+ later, − earlier)
 
 // ── the song's form: how far from her the ghost sings ─────────
@@ -1988,9 +2009,29 @@ function on_chord_ready() {
     last_midi_ms = elapsed_ms;
     remember_chord(chord_pcs(notes), midi_to_chroma(notes), "performer");
     var ckey = pcs_key(chord_pcs(notes));
-    if (loop_key === null) loop_key = ckey;
+    var ct = chord_onset_t >= 0 ? chord_onset_t : take_ms();
+    var sl = song_loop_at(take_t0 + ct);
+    if (sl >= 0) {
+        // Live's song position counts the loops: bars 1-4 are loop 0. It does
+        // not depend on when the take started or on which chord came first.
+        if (sl !== loop_index || loop_key === null) { loop_index = sl; loop_key = ckey; }
+    }
+    else if (loop_key === null) {
+        // The clip and the take start together, so the loop's first chord is
+        // the one heard at the start. If the first chord comes later than
+        // that (its note-on was missed, 2026-11-30: the loop was counted from
+        // the second bar and the ending ran one bar over), the loop is not
+        // opened on it: it opens on the chord that falls on a loop boundary
+        // of the beat clock (16 beats a loop).
+        var lm = beat_iv_ms > 0 ? beat_iv_ms * 4 * LOOP_BARS : 0;
+        if (ct <= OPEN_LATE_MS) loop_key = ckey;
+        else if (lm > 0) {
+            var k = Math.round(ct / lm);
+            if (k >= 1 && Math.abs(ct - k * lm) <= lm / (LOOP_BARS * 4) / 2) { loop_key = ckey; loop_index = k; }   // within half a beat
+        }
+    }
     else if (ckey === loop_key && chord_onsets.length > 0 && chord_onsets[chord_onsets.length - 1].key !== loop_key) loop_index++;
-    chord_onsets.push({ t: chord_onset_t >= 0 ? chord_onset_t : take_ms(), key: ckey, loop: loop_index });
+    chord_onsets.push({ t: ct, key: ckey, loop: loop_index });
     if (ckey === loop_key) {
         // where the song is, for the device's display: loop, strophe (-1 = rest), unit, ended
         var fnow = form_at(loop_index);
@@ -2372,7 +2413,7 @@ function fx_params(a, depth, conflict) {
 // phrase that does fit). No harmony in force → 0.
 
 var SUBTRACT = 1.0;
-var SUB_TOP  = 0.55;            // the deepest it sieves: the direct voice stays at √(1 − 0.64) = 0.6.
+var SUB_TOP  = 0.55;            // the deepest it sieves: the direct voice stays at √(1 − 0.55²) ≈ 0.83.
                               // At 1.0 only the sieve sounded, and on its own it is thin and whistling
 var SUB_FROM = 0.15;          // below this a phrase counts as fitting
 var SUB_FULL = 0.6;           // from here on it is sieved all the way

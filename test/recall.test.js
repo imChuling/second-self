@@ -1331,6 +1331,41 @@ test("the closing: on the last bar of the ending (bar 72) one held note of hers,
     assert.equal(early.r.__test.calls(2, "/ss/log/close").length, 0, "not at the end of the first loop of the ending");
 });
 
+test("the loop's first chord missed at the start: the loop opens on the chord at a loop boundary of the beat clock, not on the first chord heard", () => {
+    const t = aligned(1, 0.1, true);
+    t.r.set_form(4, 8, 4, 8);
+    const beat = upto => { for (let b = 0; b <= upto; b += 250) { t.at(b); t.r.beat(); } };   // 16 beats = 4 s a loop
+    beat(1000);
+    t.chord(1200, DM);                                       // the A minor at 0 never arrived
+    assert.equal(t.r.loop_key, null, "D minor does not open the loop");
+    beat(3000);
+    t.chord(2000, GM); t.chord(3000, CM);
+    t.chord(4000, AM);                                       // on the loop boundary
+    assert.equal(t.r.loop_index, 1, "the second loop");
+    assert.equal(t.r.form_now().unit, 0, "the first strophe begins here, as in the song");
+    t.chord(5000, DM); t.chord(6000, GM); t.chord(7000, CM); t.chord(8000, AM);
+    assert.equal(t.r.loop_index, 2);
+});
+
+test("loops are counted from Live's song position: a take started mid-song, its first chord G, still has the song's bars", () => {
+    const t = aligned(1, 0.1, true);
+    t.r.set_form(4, 8, 4, 8);
+    // the song is already playing: bar 2, beat 3 when the take starts (a beat = 250 ms, a loop = 4 s)
+    const at = (ms, bars, beats) => { t.at(ms); t.r.songpos(bars, beats); t.r.beat(); };
+    at(0, 2, 3); at(250, 2, 4); at(500, 3, 1);
+    t.chord(500, GM);                                        // the first chord after the take begins: G, bar 3
+    assert.equal(t.r.loop_index, 0, "bars 1-4: loop 0, not a loop opened on G");
+    at(750, 3, 2); at(1000, 3, 3); at(1250, 3, 4); at(1500, 4, 1);
+    t.chord(1500, CM);
+    for (let k = 0; k < 4; k++) at(1750 + k * 250, 4 + Math.floor((k + 1) / 4), ((k + 1) % 4) + 1);
+    t.chord(2500, AM);                                       // bar 5: the first strophe
+    assert.equal(t.r.loop_index, 1);
+    assert.equal(t.r.form_now().unit, 0, "the first strophe, as in the song");
+    t.at(2400); t.r.songpos(4, 4);                           // a chord just before the beat message of its bar
+    t.at(6490); t.chord(6490, AM);                           // 16 beats later, 10 ms early
+    assert.equal(t.r.loop_index, 1, "a stale position (more than 4 beats old) is not used");
+});
+
 test("rests are not recorded: recall says so to the listener, and reopens one beat before the strophe", () => {
     const t = aligned(1, 0.1, true);
     t.r.set_form(4, 8, 4, 8);                                // loops: 0 intro, 1-2 strophe, 3 rest, 4-5 strophe

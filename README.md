@@ -4,6 +4,20 @@ A live performance for a singer and a "ghost" assembled, during the song, from t
 
 Three Max for Live devices, no neural inference, no discrete GPU (M2 MacBook Air).
 
+## What the ghost does
+
+The song is a four-bar chord loop under four verses (A, A, AB, AB) with rests between them. Every voice of the ghost is at her pitch; what changes from act to act is how far it stands from her.
+
+| Act | What is heard |
+|-----|---------------|
+| I | Nothing. The system records and remembers. |
+| II | A shadow: what she is singing now, about 40 ms behind her and right beside her. Across the room, the same line from the previous verse, with its consonants thinned. In the rest, her last line returns at its place in the loop. |
+| III | A canon: the line one loop away from her. Under it an inner voice made of single notes she has held, each placed under a chord that contains it. |
+| IV | A lead: the line half a verse ahead of her, from the earliest takes, partly replaced by tones that follow her recorded pitch. The inner voice continues. Each pass of the loop keeps less of every phrase. |
+| after the last verse | Eight bars on its own, then one long note of hers that fades. The piece ends itself. |
+
+A returning phrase comes back only over the chord it was sung on and at the same offset into it. Intervals under her voice (a fixed third or fourth, one that follows her notes, a lower part under the canon) were tried across five takes on 2026-11-30 and set aside by ear; they remain behind `set_shadow_unison 0`, `set_follow`, `set_canon_part 1` and `set_ending_parts 1`.
+
 ## Prerequisites
 
 - Ableton Live 12 (with Max for Live / Max 8.6+)
@@ -54,9 +68,10 @@ Plain Max `send`/`receive`, no OSC:
 
 | Name | Direction | Messages |
 |------|-----------|----------|
-| `ss_segment` | listener → recall, autonomy | `segment <id> <start> <len> <ts_ms>`, `onset_notify <count>`, `seg_chroma <id> <c0..c11>`, `seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>`, `seg_ready <id> <p_ok> <phrase>`, `clear` |
+| `ss_segment` | listener → recall, autonomy | `segment <id> <start> <len> <ts_ms>`, `onset_notify <count>`, `seg_chroma <id> <c0..c11>`, `seg_desc <id> <rms> <zcr> <crest> <entropy> <flux> <dur_ms>`, `seg_ready <id> <p_ok> <phrase>`, `phrase_begin <start>`, `phrase_stop`, `in_level <rms>`, `her_note <midi>`, `clear` |
 | `ss_autonomy` | autonomy → recall | float 0–1 every 100 ms (also recall's clock) |
 | `ss_act` | autonomy → recall | int 1–4 |
+| `ss_form` | recall → listener | `rest 1` / `rest 0`: what begins in the intro, a rest or after the last verse is not remembered |
 
 `ss_segment` is a shared bus: every device that receives it needs a handler (or a no-op) for each message, otherwise Max logs "no function" errors.
 
@@ -77,9 +92,9 @@ The status line on `ss.recall` (second row) names the first thing that is missin
 | `running: act N` | a take is running |
 | `GHOST MUTED` | the `mute` switch is on |
 
-**Once, at soundcheck** (only with speakers): turn REC on, sing one line, stop and stay silent, press `leak_test`. The line under the ablation row shows the result: `shadow on`, `at n%` (turned down) or `OFF`. The measurement holds for every take until the Set is reopened.
+**Once, at soundcheck** (only with speakers): turn REC on, sing one line, stop and stay silent, press MEASURE. The LEAK TEST display shows the result: `shadow on`, `at n%` (turned down) or `OFF`. The measurement holds for every take until the Set is reopened.
 
-**Each take:** with AUTO on, Live's play starts the take (REC follows the transport) and resets the acts, the memory and the guards; stop ends it, and the ghost fades within 2.5 beats. `ss.autonomy` shows the act.
+**Each take:** start Live from bar 1: the ghost counts the loops and verses from Live's song position. With AUTO on, Live's play starts the take (REC follows the transport) and resets the acts, the memory and the guards; stop ends it, and the ghost fades within 2.5 beats. `ss.autonomy` shows the act.
 
 **If something goes wrong:** `mute` fades the ghost at once and keeps it silent until it is switched off. It is a Live parameter: map a foot switch to it (CMD-M). It is saved with the Set, so check that the status line does not say `GHOST MUTED` before the show.
 
@@ -121,6 +136,7 @@ For an ablation run send `ablation r`, `ablation a` or `ablation h` to ss.recall
 Mic ──► [ss.listener]  record~ ss_corpus (8 min, non-looping)
              │         fluid.onsetslice~ → segment → fluid.bufchroma~ → mean chroma → TIV → fluid.dataset~/kdtree~
              │         + rms / zcr / crest / chroma entropy / chroma flux
+             │         pieces far below her loudest singing, and anything begun in a rest, are dropped
              ▼ send ss_segment
       [ss.autonomy]    peakamp~ → density · average~ rms → dynamics · onset_notify → onset_count
              │         autonomy = clamp(act baseline + density/silence/dynamics offsets)
@@ -130,8 +146,9 @@ MIDI ──► [ss.recall]   chord → chroma → TIV → kdtree k=5 → conflic
                        → queue until Live's next beat (1.5 s fallback) → poly~ 8 voices ──► out
                        memory layers: immediate / origin / recent / old, gated by act + autonomy
                        acts 3–4: when she stops playing, the ghost continues her chord progression
-                       voice: one layer of form leaves per act (words → body → the voice itself)
-                       subtractive harmonization: the less a phrase fits the chord, the more of it is sieved away
+                       with a chord clip: a phrase returns over the chord it was sung on, at the same offset
+                       voice: thinned a little more each act (consonants, then off-chord partials, then tones)
+                       the less a phrase fits the chord, the more of it is sieved away and the further off it stands
 All devices ──► OSC 127.0.0.1:9000 ──► tools/osc_logger.py
 ```
 

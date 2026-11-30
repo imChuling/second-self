@@ -5,6 +5,20 @@ Each entry records **what changed**, **why**, and **where** it came from.
 
 ---
 
+## 2026-11-30 — Five Takes in Live: Everything at Her Pitch, Set Apart by Distance
+
+**Source**: five full takes in Live with the performer listening; each change answers something she heard.
+
+- **No voice is moved in pitch any more.** A part under her was tried three ways (a fixed third or fourth, a chord tone that follows her notes, a lower part under the canon) and sounded strange each time; parallel thirds pulled her off pitch. The shadow of act 2 is her own voice 40 ms behind her and beside her; the earlier take answers from the far side of the room. The older versions stay behind `set_shadow_unison 0`, `set_follow`, `set_canon_part 1`, `set_ending_parts 1`.
+- **Formant-kept shifting, kept for those switches.** A returning phrase is copied into the voice's own buffer and moved by `groove~` with the formants put back; `groove~` must never read a buffer that `record~` is writing (it stalls Max's main thread), so the shadow keeps `pitchshift~`.
+- **The ending is shorter and ends on one note.** Eight bars on its own at her pitch, pure tones at most half, then one held note of hers on bar 72; nothing sounds in bar 73. Moved pure tones in three parts had sounded atonal.
+- **Rests answer forwards**, at pitch and unsieved, instead of reversed, shifted and sieved.
+- **What is remembered.** A piece counts only if it is within 26 dB of her loudest segment (26 to 42 dB only next to her voice), and nothing begun in the intro, a rest or after the last verse is recorded (`ss_form`).
+- **Softer edges.** Attack 80 ms, release 400 ms, no return under 1.2 s; act 4 keeps at least 1.2 s of a phrase.
+- **Acts 3 and 4 fuller.** The inner voice runs in both (purity 0.3, notes of at least 1 s); the sieve stops at 0.55; more reverb, width and movement; a tone EQ before the limiter.
+- **Loops counted from Live's song position.** A take that started mid-song heard G first and counted its loops from there, so the ending ran a bar over. `ss.recall` now reads the bar and beat from Live's transport at every beat (`songpos`) and counts loops from it; chord counting is the fallback. The song must start at bar 1.
+- **What this did to the concept.** The line of the piece is now distance (beside her, across the room, one loop away, ahead of her, alone); the loss of form per act is still there but gentler.
+
 ## 2026-11-17 — She Only Sings: Voice-Triggered Recall; Subtractive Harmonization; First Run in Live
 
 **Source**: first runs inside Live 12.4 with the performer's own voice (73 segments, all four acts), and offline renders in standalone Max.
