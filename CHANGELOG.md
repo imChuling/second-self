@@ -5,9 +5,9 @@ Each entry records **what changed**, **why**, and **where** it came from.
 
 ---
 
-## 2026-11-30 — Five Takes in Live: Everything at Her Pitch, Set Apart by Distance
+## 2026-11-30 — Nine Takes in Live: Everything at Her Pitch, Set Apart by Distance
 
-**Source**: five full takes in Live with the performer listening; each change answers something she heard.
+**Source**: nine takes in Live over 2026-11-29 and 30 (the logs hold nine runs that reach act 4), with the performer listening; each change answers something she heard.
 
 - **No voice is moved in pitch any more.** A part under her was tried three ways (a fixed third or fourth, a chord tone that follows her notes, a lower part under the canon) and sounded strange each time; parallel thirds pulled her off pitch. The shadow of act 2 is her own voice 40 ms behind her and beside her; the earlier take answers from the far side of the room. The older versions stay behind `set_shadow_unison 0`, `set_follow`, `set_canon_part 1`, `set_ending_parts 1`.
 - **Formant-kept shifting, kept for those switches.** A returning phrase is copied into the voice's own buffer and moved by `groove~` with the formants put back; `groove~` must never read a buffer that `record~` is writing (it stalls Max's main thread), so the shadow keeps `pitchshift~`.

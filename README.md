@@ -16,7 +16,7 @@ The song is a four-bar chord loop under four verses (A, A, AB, AB) with rests be
 | IV | A lead: the line half a verse ahead of her, from the earliest takes, partly replaced by tones that follow her recorded pitch. The inner voice continues. Each pass of the loop keeps less of every phrase. |
 | after the last verse | Eight bars on its own, then one long note of hers that fades. The piece ends itself. |
 
-A returning phrase comes back only over the chord it was sung on and at the same offset into it. Intervals under her voice (a fixed third or fourth, one that follows her notes, a lower part under the canon) were tried across five takes on 2026-11-30 and set aside by ear; they remain behind `set_shadow_unison 0`, `set_follow`, `set_canon_part 1` and `set_ending_parts 1`.
+A returning phrase comes back only over the chord it was sung on and at the same offset into it. Intervals under her voice (a fixed third or fourth, one that follows her notes, a lower part under the canon) were tried across the takes of 2026-11-29 and 30 and set aside by ear; they remain behind `set_shadow_unison 0`, `set_follow`, `set_canon_part 1` and `set_ending_parts 1`.
 
 ## Prerequisites
 

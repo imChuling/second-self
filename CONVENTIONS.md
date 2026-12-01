@@ -5,7 +5,7 @@ A live performance: singer + a "ghost" assembled during the song from their own 
 
 Boundary for all sound design: **everything that sounds is driven by the voice recorded that night or by the chords being played** — transformation and resynthesis are allowed as long as the result is still recognizably the same voice; no pre-made samples, no unrelated synthesis, no generated material. The line of the piece is distance: the ghost starts beside her and ends on its own. Along the way its voice is thinned a little more each act (words → body → the voice itself; 离形得似).
 
-**Frozen on 2026-11-30** after five takes in Live (commit c746750): the sound and the patch design are final. In this version every voice is at her pitch. Sections below still describe what was designed first and then set aside by ear (intervals under her, the reversed rest, three parts in the ending, act 4 down to one note); each says so where it differs, and each is behind a switch that is off by default: `set_shadow_unison 0`, `set_follow`, `set_canon_part 1`, `set_ending_parts 1`, `set_rest_backwards 1`.
+**Frozen on 2026-11-30** after nine takes in Live (2026-11-29 and 30): the sound and the patch design are final. In this version every voice is at her pitch. Sections below still describe what was designed first and then set aside by ear (intervals under her, the reversed rest, three parts in the ending, act 4 down to one note); each says so where it differs, and each is behind a switch that is off by default: `set_shadow_unison 0`, `set_follow`, `set_canon_part 1`, `set_ending_parts 1`, `set_rest_backwards 1`.
 
 ## Code Layout
 - `m4l/` — flat on purpose: Max resolves `js <file>` and `poly~ <abstraction>` relative to the device, so logic files stay next to their patches.
