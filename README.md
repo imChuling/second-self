@@ -4,6 +4,8 @@ A live performance for a singer and a "ghost" assembled, during the song, from t
 
 Three Max for Live devices, no neural inference, no discrete GPU (M2 MacBook Air).
 
+Video: [Second Self, an introduction](https://youtu.be/G2TyYyDR-Zc) (3 min: the idea, the setup in Live, and the four acts).
+
 ## What the ghost does
 
 The song is a four-bar chord loop under four verses (A, A, AB, AB) with rests between them. Every voice of the ghost is at her pitch; what changes from act to act is how far it stands from her.
